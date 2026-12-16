@@ -20,11 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
