@@ -1,0 +1,288 @@
+{
+  "entities": {
+    "LeaderboardRun": {
+      "title": "LeaderboardRun",
+      "description": "Public freeride run score submitted from any player device.",
+      "type": "object",
+      "properties": {
+        "riderName": {
+          "type": "string",
+          "description": "Display name of the rider.",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^[A-Za-z0-9 _\\-.]+$"
+        },
+        "score": {
+          "type": "integer",
+          "description": "Style score earned during the run."
+        },
+        "bestAirM": {
+          "type": "number",
+          "description": "Highest jump height in meters."
+        },
+        "topSpeedKmh": {
+          "type": "integer",
+          "description": "Peak speed in km/h."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Total distance ridden in kilometers."
+        },
+        "landmarks": {
+          "type": "integer",
+          "description": "Number of landmarks discovered."
+        },
+        "totalLandmarks": {
+          "type": "integer",
+          "description": "Total landmarks in the world."
+        },
+        "bike": {
+          "type": "string",
+          "description": "Active bike model label.",
+          "minLength": 1,
+          "maxLength": 26
+        },
+        "weather": {
+          "type": "string",
+          "description": "Weather / time-of-day mode during the run.",
+          "enum": ["DAWN", "GOLDEN", "RAIN", "FOG", "NIGHT"],
+          "minLength": 3,
+          "maxLength": 6
+        },
+        "dailyBadgeDay": {
+          "type": "string",
+          "description": "UTC date YYYY-MM-DD when today's daily mountain challenge was completed, or empty string.",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "deviceTag": {
+          "type": "string",
+          "description": "Short non-PII device form factor label.",
+          "enum": ["DESKTOP", "MOBILE", "TABLET"],
+          "minLength": 6,
+          "maxLength": 7
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the run was recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the session best run was last updated."
+        }
+      },
+      "required": [
+        "riderName",
+        "score",
+        "bestAirM",
+        "topSpeedKmh",
+        "distanceKm",
+        "landmarks",
+        "totalLandmarks",
+        "bike",
+        "weather",
+        "deviceTag",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TelemetryEvent": {
+      "title": "TelemetryEvent",
+      "description": "Write-only ride telemetry event readable exclusively by the verified project owner.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Random ephemeral browser session identifier.",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Telemetry event category.",
+          "enum": [
+            "SESSION",
+            "DROP_IN",
+            "TRICK",
+            "LANDMARK",
+            "CRASH",
+            "BIKE",
+            "RUN_SUMMARY",
+            "LEADERBOARD"
+          ],
+          "minLength": 4,
+          "maxLength": 12
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short non-PII description of the event.",
+          "minLength": 1,
+          "maxLength": 72
+        },
+        "bike": {
+          "type": "string",
+          "description": "Active bike label.",
+          "minLength": 1,
+          "maxLength": 26
+        },
+        "weather": {
+          "type": "string",
+          "description": "Active weather / time-of-day mode.",
+          "enum": ["DAWN", "GOLDEN", "RAIN", "FOG", "NIGHT"],
+          "minLength": 3,
+          "maxLength": 6
+        },
+        "cameraMode": {
+          "type": "string",
+          "description": "Active camera perspective.",
+          "enum": ["fpv", "chase", "wide"],
+          "minLength": 3,
+          "maxLength": 5
+        },
+        "deviceTag": {
+          "type": "string",
+          "description": "Short non-PII device category.",
+          "enum": ["DESKTOP", "MOBILE", "TABLET"],
+          "minLength": 6,
+          "maxLength": 7
+        },
+        "rideSeconds": {
+          "type": "number",
+          "description": "Ride duration delta in seconds."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Distance delta in kilometers."
+        },
+        "stylePoints": {
+          "type": "integer",
+          "description": "Style points associated with the event."
+        },
+        "speedKmh": {
+          "type": "integer",
+          "description": "Peak or current speed in km/h."
+        },
+        "airHeightM": {
+          "type": "number",
+          "description": "Jump height in meters."
+        },
+        "fps": {
+          "type": "integer",
+          "description": "Average FPS sample."
+        },
+        "dayKey": {
+          "type": "string",
+          "description": "UTC date bucket YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the telemetry record."
+        }
+      },
+      "required": [
+        "sessionId",
+        "type",
+        "detail",
+        "bike",
+        "weather",
+        "cameraMode",
+        "deviceTag",
+        "rideSeconds",
+        "distanceKm",
+        "stylePoints",
+        "speedKmh",
+        "airHeightM",
+        "fps",
+        "dayKey",
+        "createdAt"
+      ]
+    },
+    "DeviceCounter": {
+      "title": "DeviceCounter",
+      "description": "Atomic sequential counter assigning default numeric names (1, 2, 3, ...) to each device.",
+      "type": "object",
+      "properties": {
+        "nextNumber": {
+          "type": "integer",
+          "description": "Latest assigned sequential device number (>= 1)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when counter was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when counter was last incremented."
+        }
+      },
+      "required": [
+        "nextNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnalyticsStatus": {
+      "title": "AnalyticsStatus",
+      "description": "Global maintenance mode flag and status message for the Analytics panel.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "Whether Analytics is currently displaying Maintenance Mode."
+        },
+        "message": {
+          "type": "string",
+          "description": "Status message shown during maintenance mode.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest maintenance status update."
+        }
+      },
+      "required": [
+        "maintenanceMode",
+        "message",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard/{runId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardRun"
+      },
+      "description": "Cross-device freeride leaderboard runs submitted from any player device."
+    },
+    "/telemetry/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/TelemetryEvent"
+      },
+      "description": "Write-only ride telemetry events readable and deletable only by the verified owner."
+    },
+    "/meta/deviceCounter": {
+      "schema": {
+        "$ref": "#/entities/DeviceCounter"
+      },
+      "description": "Atomic counter doc assigning sequential device default names starting from 1."
+    },
+    "/meta/analyticsStatus": {
+      "schema": {
+        "$ref": "#/entities/AnalyticsStatus"
+      },
+      "description": "Publicly readable analytics maintenance mode state managed exclusively by the verified owner."
+    }
+  }
+}

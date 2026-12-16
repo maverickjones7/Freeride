@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'heymaverick7@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidLeaderboardRun(data) {
+      return data.keys().hasAll([
+          'riderName', 'score', 'bestAirM', 'topSpeedKmh', 'distanceKm',
+          'landmarks', 'totalLandmarks', 'bike', 'weather', 'deviceTag', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'riderName', 'score', 'bestAirM', 'topSpeedKmh', 'distanceKm',
+          'landmarks', 'totalLandmarks', 'bike', 'weather', 'deviceTag', 'dailyBadgeDay', 'createdAt', 'updatedAt'
+        ])
+        && data.riderName is string
+        && data.riderName.size() >= 1
+        && data.riderName.size() <= 18
+        && data.riderName.matches('^[A-Za-z0-9 _\\-.]+$')
+        && data.score is int
+        && data.score >= 0
+        && data.score <= 1000000
+        && data.bestAirM is number
+        && data.bestAirM >= 0
+        && data.bestAirM <= 500
+        && data.topSpeedKmh is int
+        && data.topSpeedKmh >= 0
+        && data.topSpeedKmh <= 300
+        && data.distanceKm is number
+        && data.distanceKm >= 0
+        && data.distanceKm <= 500
+        && data.landmarks is int
+        && data.landmarks >= 0
+        && data.landmarks <= 50
+        && data.totalLandmarks is int
+        && data.totalLandmarks >= 1
+        && data.totalLandmarks <= 50
+        && data.bike is string
+        && data.bike.size() >= 1
+        && data.bike.size() <= 26
+        && data.weather is string
+        && data.weather in ['DAWN', 'GOLDEN', 'RAIN', 'FOG', 'NIGHT']
+        && (
+          !('dailyBadgeDay' in data)
+          || (
+            data.dailyBadgeDay is string
+            && data.dailyBadgeDay.size() <= 10
+            && data.dailyBadgeDay.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          )
+        )
+        && data.deviceTag is string
+        && data.deviceTag in ['DESKTOP', 'MOBILE', 'TABLET'];
+    }
+
+    function isStrictlyBetterLeaderboardRun() {
+      return incoming().score > existing().score
+        || (
+          incoming().score == existing().score
+          && (
+            incoming().bestAirM > existing().bestAirM
+            || (incoming().bestAirM == existing().bestAirM && incoming().topSpeedKmh > existing().topSpeedKmh)
+            || (
+              incoming().bestAirM == existing().bestAirM
+              && incoming().topSpeedKmh == existing().topSpeedKmh
+              && incoming().distanceKm > existing().distanceKm
+            )
+          )
+        );
+    }
+
+    function isNonDecreasingLeaderboardRun() {
+      return incoming().score >= existing().score
+        && incoming().bestAirM >= existing().bestAirM
+        && incoming().topSpeedKmh >= existing().topSpeedKmh
+        && incoming().distanceKm >= existing().distanceKm
+        && incoming().landmarks >= existing().landmarks;
+    }
+
+    function hasNewDailyBadge() {
+      return ('dailyBadgeDay' in incoming())
+        && incoming().dailyBadgeDay != ''
+        && (
+          !('dailyBadgeDay' in existing())
+          || incoming().dailyBadgeDay != existing().dailyBadgeDay
+        );
+    }
+
+    function isValidLeaderboardUpdate() {
+      return isStrictlyBetterLeaderboardRun()
+        || (
+          isNonDecreasingLeaderboardRun()
+          && (
+            incoming().landmarks > existing().landmarks
+            || incoming().riderName != existing().riderName
+            || hasNewDailyBadge()
+          )
+        );
+    }
+
+    function isValidDeviceCounter(data) {
+      return data.keys().hasAll(['nextNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['nextNumber', 'createdAt', 'updatedAt'])
+        && data.nextNumber is int
+        && data.nextNumber >= 1
+        && data.nextNumber <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnalyticsStatus(data) {
+      return data.keys().hasAll(['maintenanceMode', 'message', 'updatedAt'])
+        && data.keys().hasOnly(['maintenanceMode', 'message', 'updatedAt'])
+        && data.maintenanceMode is bool
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 140
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTelemetryEvent(data) {
+      return data.keys().hasAll([
+          'sessionId', 'type', 'detail', 'bike', 'weather', 'cameraMode',
+          'deviceTag', 'rideSeconds', 'distanceKm', 'stylePoints',
+          'speedKmh', 'airHeightM', 'fps', 'dayKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'type', 'detail', 'bike', 'weather', 'cameraMode',
+          'deviceTag', 'rideSeconds', 'distanceKm', 'stylePoints',
+          'speedKmh', 'airHeightM', 'fps', 'dayKey', 'createdAt'
+        ])
+        && data.sessionId is string
+        && data.sessionId.size() >= 4
+        && data.sessionId.size() <= 32
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type is string
+        && data.type in ['SESSION', 'DROP_IN', 'TRICK', 'LANDMARK', 'CRASH', 'BIKE', 'RUN_SUMMARY', 'LEADERBOARD']
+        && data.detail is string
+        && data.detail.size() >= 1
+        && data.detail.size() <= 72
+        && data.bike is string
+        && data.bike.size() >= 1
+        && data.bike.size() <= 26
+        && data.weather is string
+        && data.weather in ['DAWN', 'GOLDEN', 'RAIN', 'FOG', 'NIGHT']
+        && data.cameraMode is string
+        && data.cameraMode in ['fpv', 'chase', 'wide']
+        && data.deviceTag is string
+        && data.deviceTag in ['DESKTOP', 'MOBILE', 'TABLET']
+        && data.rideSeconds is number
+        && data.rideSeconds >= 0
+        && data.rideSeconds <= 86400
+        && data.distanceKm is number
+        && data.distanceKm >= 0
+        && data.distanceKm <= 500
+        && data.stylePoints is int
+        && data.stylePoints >= 0
+        && data.stylePoints <= 1000000
+        && data.speedKmh is int
+        && data.speedKmh >= 0
+        && data.speedKmh <= 300
+        && data.airHeightM is number
+        && data.airHeightM >= 0
+        && data.airHeightM <= 500
+        && data.fps is int
+        && data.fps >= 0
+        && data.fps <= 240
+        && data.dayKey is string
+        && data.dayKey.size() == 10
+        && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt == request.time;
+    }
+
+    match /leaderboard/{runId} {
+      allow get: if isValidId(runId);
+      allow list: if true;
+      allow create: if isValidId(runId)
+        && isValidLeaderboardRun(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(runId)
+        && isValidLeaderboardRun(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'riderName', 'score', 'bestAirM', 'topSpeedKmh', 'distanceKm',
+          'landmarks', 'totalLandmarks', 'bike', 'weather', 'deviceTag', 'dailyBadgeDay', 'updatedAt'
+        ])
+        && (isOwnerAdmin() || isValidLeaderboardUpdate());
+      allow delete: if isOwnerAdmin() && isValidId(runId);
+    }
+
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && (docId == 'deviceCounter' || docId == 'analyticsStatus');
+      allow list: if false;
+      allow create: if isValidId(docId) && (
+        (
+          docId == 'deviceCounter'
+          && isValidDeviceCounter(incoming())
+          && incoming().nextNumber == 1
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+        ) || (
+          docId == 'analyticsStatus'
+          && isOwnerAdmin()
+          && isValidAnalyticsStatus(incoming())
+          && incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(docId) && (
+        (
+          docId == 'deviceCounter'
+          && isValidDeviceCounter(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nextNumber', 'updatedAt'])
+          && incoming().nextNumber == existing().nextNumber + 1
+        ) || (
+          docId == 'analyticsStatus'
+          && isOwnerAdmin()
+          && isValidAnalyticsStatus(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceMode', 'message', 'updatedAt'])
+        )
+      );
+      allow delete: if isOwnerAdmin() && isValidId(docId) && (docId == 'deviceCounter' || docId == 'analyticsStatus');
+    }
+
+    match /telemetry/{eventId} {
+      allow get: if isOwnerAdmin() && isValidId(eventId);
+      allow list: if isOwnerAdmin();
+      allow create: if isValidId(eventId) && isValidTelemetryEvent(incoming());
+      allow update: if false;
+      allow delete: if isOwnerAdmin() && isValidId(eventId);
+    }
+  }
+}
