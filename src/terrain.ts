@@ -147,6 +147,7 @@ interface BuiltTrail {
   centers: THREE.Vector3[];
   tangents: THREE.Vector3[];
   rights: THREE.Vector3[];
+  turns: Float32Array;
   featureHeight: (s: number) => number;
   isGap: (s: number) => boolean;
   optFeatures: OptionalFeature[];
@@ -228,8 +229,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
     if (s < lipS - lipLen || s > lipS + landLen) return 0;
     if (s <= lipS) return Math.pow((s - (lipS - lipLen)) / lipLen, 1.65) * h;
     const d = s - lipS;
-    if (d < 5.5) return h * (1 - smooth(0, 3.2, d)) + smooth(3.0, 5.5, d) * (h * .72) - .75 * Math.sin((d / 5.5) * Math.PI);
-    return (1 - smooth(5.5, landLen, d)) * (h * .72);
+    if (d < 6.5) return h * (1 - smooth(0, 3.8, d)) + smooth(2.2, 6.5, d) * (h * .76) - .45 * Math.sin((d / 6.5) * Math.PI);
+    return (1 - smooth(6.5, landLen, d)) * (h * .76);
   }
 
   // Elevated bridge / A-frame profile
@@ -379,10 +380,11 @@ export function createWorld(materialFactory: MaterialFactory): World {
       offset += (.18 + .13 * Math.sin(x * 1.8 + z * 1.4) * Math.cos(z * 2.0 - x * 1.2)) * env;
     }
 
-    // Zone E2: Skills Park Curved Timber Wallride (x=390..398, z=-1525..-1575)
-    if (x >= 389 && x <= 399 && z <= -1522 && z >= -1578) {
+    // Zone E2: Skills Park Curved Timber Wallride (x=390..398, z=-1525..-1575) with smooth outer back-slope
+    if (x >= 389 && x <= 402 && z <= -1522 && z >= -1578) {
       const zEnv = 1 - smooth(20, 28, Math.abs(z + 1550));
-      offset += smooth(389.5, 396.5, x) * zEnv * 3.6;
+      const prof = x <= 396.5 ? smooth(389.5, 396.5, x) : 1 - smooth(396.5, 402.0, x);
+      offset += prof * zEnv * 3.6;
     }
 
     return parkBenchY(z) + offset;
@@ -634,7 +636,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   }
 
   const trails: BuiltTrail[] = [];
-  const trailBucket = 44;
+  const trailBucket = 56;
   const trailGrid = new Map<string, Array<{ trailIdx: number; sampleIdx: number }>>();
 
   function registerTrail(
@@ -647,7 +649,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
     featureHeight: (s: number, len: number) => number,
     isGap: (s: number, len: number) => boolean
   ): BuiltTrail {
-    const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', .35);
+    const nPts = pts.length;
+    if (nPts >= 6 && pts[nPts - 3].y <= 12.5 && pts[nPts - 1].y <= 12.5 && Math.abs(pts[nPts - 1].z - (-1798)) < 30) {
+      const tailPin = nPts - 3;
+      const clampTail = (maxGrade: number) => {
+        for (let i = tailPin; i > 1; i--) {
+          const horiz = Math.max(1, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+          const maxBackY = pts[i].y + horiz * maxGrade;
+          if (pts[i - 1].y > maxBackY) pts[i - 1].y = maxBackY;
+        }
+      };
+      clampTail(0.36);
+      for (let pass = 0; pass < 4; pass++) {
+        const tmp = pts.map(p => p.y);
+        for (let i = 1; i < tailPin; i++) {
+          tmp[i] = pts[i - 1].y * .26 + pts[i].y * .48 + pts[i + 1].y * .26;
+        }
+        for (let i = 1; i < tailPin; i++) pts[i].y = tmp[i];
+      }
+      clampTail(0.38);
+    }
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
     curve.arcLengthDivisions = 1800;
     const length = curve.getLength();
     const count = Math.ceil(length / 2.2);
@@ -665,14 +687,69 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (!cell) { cell = []; trailGrid.set(key, cell); }
       cell.push({ trailIdx, sampleIdx: i });
     }
+    const rawTurns = new Float32Array(count + 1);
+    for (let i = 0; i <= count; i++) {
+      const k0 = Math.max(0, i - 10);
+      const k1 = Math.min(count, i + 10);
+      if (k1 > k0) {
+        const t1 = tangents[k1], r0 = rights[k0];
+        rawTurns[i] = (t1.x * r0.x + t1.z * r0.z) * (20 / (k1 - k0));
+      }
+    }
+    const turns = new Float32Array(rawTurns);
+    const tmpTurns = new Float32Array(count + 1);
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 0; i <= count; i++) {
+        const prev = turns[Math.max(0, i - 2)];
+        const next = turns[Math.min(count, i + 2)];
+        tmpTurns[i] = prev * .25 + turns[i] * .50 + next * .25;
+      }
+      turns.set(tmpTurns);
+    }
     const built: BuiltTrail = {
-      id, name, difficulty, trailIdx, width, surfaceBias, length, count, ds, centers, tangents, rights,
+      id, name, difficulty, trailIdx, width, surfaceBias, length, count, ds, centers, tangents, rights, turns,
       featureHeight: (s) => featureHeight(s, length),
       isGap: (s) => isGap(s, length),
       optFeatures: [],
     };
     trails.push(built);
     return built;
+  }
+
+  function finalizeTrailHeights(pts: THREE.Vector3[], pinned: number[], downhillMinDrop = 0, maxGrade = 0.42): THREE.Vector3[] {
+    const pinSet = new Set(pinned);
+    if (downhillMinDrop > 0) {
+      for (let i = 1; i < pts.length; i++) {
+        if (pinSet.has(i)) continue;
+        const dist = Math.max(1, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+        pts[i].y = Math.min(pts[i].y, pts[i - 1].y - downhillMinDrop);
+        pts[i].y = Math.max(pts[i].y, pts[i - 1].y - dist * maxGrade);
+      }
+      for (let i = pts.length - 1; i > 0; i--) {
+        if (pinSet.has(i - 1)) continue;
+        const dist = Math.max(1, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+        pts[i - 1].y = Math.min(pts[i - 1].y, pts[i].y + dist * maxGrade);
+      }
+    }
+    for (let pass = 0; pass < 6; pass++) {
+      const nextY = pts.map(p => p.y);
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (pinSet.has(i)) continue;
+        nextY[i] = pts[i - 1].y * .26 + pts[i].y * .48 + pts[i + 1].y * .26;
+      }
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (!pinSet.has(i)) pts[i].y = nextY[i];
+      }
+    }
+    if (downhillMinDrop > 0) {
+      for (let i = 1; i < pts.length; i++) {
+        if (pinSet.has(i)) continue;
+        const dist = Math.max(1, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+        pts[i].y = Math.min(pts[i].y, pts[i - 1].y - Math.min(downhillMinDrop, dist * 0.08));
+        pts[i].y = Math.max(pts[i].y, pts[i - 1].y - dist * maxGrade);
+      }
+    }
+    return pts;
   }
 
   // Trail 0: SUNBREAK RIDGE (Main Spine — Step-Down, Rock Slab, Optional Cedar Skinny, Wallrides, Rock Garden, Sky Table, Rollers, Optional Drop, Optional Divide Gap, Twin Step-Ups, River Finish)
@@ -688,22 +765,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
   mainPts[mainValleyIdx].y = 12.25;
   mainPts[mainValleyIdx + 1].y = 12.2;
   mainPts[mainValleyIdx + 2].y = 12.2;
-  for (let pass = 0; pass < 3; pass++) {
-    for (let i = 1; i < mainValleyIdx; i++) {
-      mainPts[i].y = mainPts[i - 1].y * .24 + mainPts[i].y * .52 + mainPts[i + 1].y * .24;
-    }
-  }
-  for (let i = 1; i < mainValleyIdx; i++) {
-    mainPts[i].y = Math.min(mainPts[i].y, mainPts[i - 1].y - 3.5);
-    mainPts[i].y = Math.max(mainPts[i].y, 12.8 + (mainValleyIdx - i) * 3.2);
-  }
+  finalizeTrailHeights(mainPts, [0, mainValleyIdx, mainValleyIdx + 1, mainValleyIdx + 2], 3.2, 0.36);
   const mainBaseTrail = registerTrail(
     'main', 'SUNBREAK RIDGE', 'black', 7.6, 'dirt', mainPts,
     (s, len) => {
-      const lip0 = len * .415;
       let h = 0;
-      const d = lip0 - s;
-      if (d >= 0 && d < 17) h += (1 - d / 17) ** 1.7 * 4.5;
+      // Sky Table big-air tabletop at frac 0.415 (smooth ramp, deck, and dirt landing)
+      h += tabletop(s, len * .415 + 3, 14, 5, 13, 3.8);
       // Upper Summit Step-Down Double at frac 0.068
       h += tabletop(s, len * .068, 10, 6, 11, 2.3);
       // Rock slab approach & roll around s = 0.135 * len
@@ -719,12 +787,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
   );
 
   function drapedPoints(coords: Array<[number, number]>): THREE.Vector3[] {
-    const raw = coords.map(([x, z]) => new THREE.Vector3(x, rawHeight(x, z), z));
-    return raw.map((p, i) => {
-      const prev = raw[Math.max(0, i - 1)].y;
-      const next = raw[Math.min(raw.length - 1, i + 1)].y;
-      return new THREE.Vector3(p.x, prev * .22 + p.y * .56 + next * .22, p.z);
-    });
+    const pts = coords.map(([x, z]) => new THREE.Vector3(x, rawHeight(x, z), z));
+    return finalizeTrailHeights(pts, [0, pts.length - 1], 0, 0.44);
   }
 
   // Trail 1: CEDAR SWITCHBACKS (West Flank — Blue Flow & North-Shore Bridges + Optional Side Gap)
@@ -806,7 +870,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     [1065, -1668],
   ];
   const riverPts = riverCoords.map(([x, z], idx) =>
-    new THREE.Vector3(x, idx >= 1 && idx <= riverCoords.length - 2 ? 12.25 : Math.max(12.25, rawHeight(x, z)), z)
+    new THREE.Vector3(x, idx >= 1 && idx <= riverCoords.length - 2 ? 12.25 : 13.0, z)
   );
   const riverTrail = registerTrail(
     'river', 'RIVERSIDE SINGLETRACK', 'green', 5.0, 'dirt', riverPts,
@@ -853,6 +917,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const alpinePts = drapedPoints(alpineCoords);
   alpinePts[0].y = mainPts[2].y;
   alpinePts[alpinePts.length - 1].y = westPts[3].y;
+  finalizeTrailHeights(alpinePts, [0, alpinePts.length - 1], 1.5, 0.38);
   const alpineTrail = registerTrail(
     'alpine', 'ALPINE CREST FLOW', 'green', 6.4, 'dirt', alpinePts,
     (s, len) =>
@@ -873,6 +938,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   shadowPts[shadowPts.length - 3].y = 12.25;
   shadowPts[shadowPts.length - 2].y = 12.2;
   shadowPts[shadowPts.length - 1].y = 12.2;
+  finalizeTrailHeights(shadowPts, [0, shadowPts.length - 3, shadowPts.length - 2, shadowPts.length - 1], 1.5, 0.40);
   const shadowTrail = registerTrail(
     'shadow', 'SHADOW PINE SINGLETRACK', 'pro', 4.8, 'dirt', shadowPts,
     (s, len) =>
@@ -889,6 +955,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const sunrisePts = drapedPoints(sunriseCoords);
   sunrisePts[0].y = eastPts[1].y;
   sunrisePts[sunrisePts.length - 1].y = parkBenchY(-1425);
+  finalizeTrailHeights(sunrisePts, [0, sunrisePts.length - 1], 1.5, 0.38);
   const sunriseTrail = registerTrail(
     'sunrise', 'SUNRISE GLADE DH', 'pro', 6.4, 'dirt', sunrisePts,
     (s, len) =>
@@ -1023,11 +1090,12 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 15: SUMMIT EAST LINK (Blue Upper Link + Side Log Ride)
   const summitEastCoords: Array<[number, number]> = [
-    [6, -48], [65, -98], [165, -148], [305, -205], [455, -258], [595, -298], [705, -335],
+    [6, -48], [65, -98], [165, -148], [305, -205], [370, -225], [455, -258], [595, -298], [705, -335],
   ];
   const summitEastPts = drapedPoints(summitEastCoords);
   summitEastPts[0].y = mainPts[1].y;
   summitEastPts[summitEastPts.length - 1].y = glacierEastPts[3].y;
+  finalizeTrailHeights(summitEastPts, [0, summitEastPts.length - 1], 0, 0.38);
   const summitEastTrail = registerTrail(
     'summiteast', 'SUMMIT EAST LINK', 'blue', 5.4, 'dirt', summitEastPts,
     (s, len) =>
@@ -1045,6 +1113,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   highlandCrossPts[0].y = westCanyonPts[2].y;
   highlandCrossPts[2].y = glacierWestPts[5].y;
   highlandCrossPts[4].y = shadowPts[2].y;
+  finalizeTrailHeights(highlandCrossPts, [0, 2, 4], 0, 0.38);
   const highlandCrossTrail = registerTrail(
     'highlandcross', 'HIGHLAND TRAVERSE', 'green', 5.2, 'dirt', highlandCrossPts,
     (s, len) =>
@@ -1056,12 +1125,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 17: EAST BOWL TRAVERSE (Blue Connector + Side Skinny)
   const eastCrossCoords: Array<[number, number]> = [
-    [485, -615], [590, -660], [690, -700], [795, -752], [885, -805],
+    [485, -615], [580, -655], [690, -700], [795, -752], [885, -805],
   ];
   const eastCrossPts = drapedPoints(eastCrossCoords);
   eastCrossPts[0].y = sunrisePts[3].y;
   eastCrossPts[2].y = glacierEastPts[5].y;
   eastCrossPts[4].y = eastBluffPts[3].y;
+  finalizeTrailHeights(eastCrossPts, [0, 2, 4], 0, 0.38);
   const eastCrossTrail = registerTrail(
     'eastcross', 'EAST BOWL TRAVERSE', 'blue', 5.0, 'dirt', eastCrossPts,
     (s, len) =>
@@ -1080,6 +1150,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   woodsFlowPts[woodsFlowPts.length - 3].y = 12.25;
   woodsFlowPts[woodsFlowPts.length - 2].y = 12.2;
   woodsFlowPts[woodsFlowPts.length - 1].y = 12.2;
+  finalizeTrailHeights(woodsFlowPts, [0, woodsFlowPts.length - 3, woodsFlowPts.length - 2, woodsFlowPts.length - 1], 1.2, 0.38);
   const woodsFlowTrail = registerTrail(
     'woodsflow', 'KOMOREBI WOODS FLOW', 'green', 5.6, 'dirt', woodsFlowPts,
     (s, len) =>
@@ -1135,27 +1206,29 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   function downhillDrapedPoints(coords: Array<[number, number]>, startY?: number, endY?: number, minDrop = 2.0): THREE.Vector3[] {
     const pts = coords.map(([x, z]) => new THREE.Vector3(x, rawHeight(x, z), z));
-    if (startY !== undefined) pts[0].y = startY;
-    if (endY !== undefined) pts[pts.length - 1].y = endY;
-    const lastFlex = endY !== undefined ? pts.length - 2 : pts.length - 1;
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 1; i <= lastFlex; i++) {
-        pts[i].y = pts[i - 1].y * .24 + pts[i].y * .52 + pts[Math.min(pts.length - 1, i + 1)].y * .24;
+    const pinned: number[] = [];
+    if (startY !== undefined) { pts[0].y = startY; pinned.push(0); }
+    if (endY !== undefined) {
+      const n = pts.length;
+      if (n >= 4 && Math.abs(pts[n - 1].z + 1798) < 5) {
+        pts[n - 3].y = 12.25;
+        pts[n - 2].y = 12.2;
+        pts[n - 1].y = 12.2;
+        pinned.push(n - 3, n - 2, n - 1);
+      } else {
+        pts[n - 1].y = endY;
+        pinned.push(n - 1);
       }
     }
-    for (let i = 1; i < pts.length; i++) {
-      const floorY = endY !== undefined ? endY + (pts.length - 1 - i) * .6 : -50;
-      pts[i].y = Math.max(floorY, Math.min(pts[i].y, pts[i - 1].y - minDrop));
-    }
-    if (endY !== undefined) pts[pts.length - 1].y = endY;
-    return pts;
+    return finalizeTrailHeights(pts, pinned, minDrop, 0.42);
   }
 
   // Trail 21: KOMOREBI NORTH PEAK (Blue High Alpine Ridge feeding into Summit Trailhead)
   const northRidgeCoords: Array<[number, number]> = [
-    [-25, 225], [14, 165], [-16, 105], [10, 52], [0, 0],
+    [-35, 295], [14, 210], [-16, 132], [10, 62], [0, 0],
   ];
-  const northRidgePts = downhillDrapedPoints(northRidgeCoords, Math.max(545, rawHeight(-25, 225)), mainPts[0].y, 6.0);
+  const northRidgeStartY = Math.min(mainPts[0].y + 82, Math.max(512, rawHeight(-35, 295)));
+  const northRidgePts = downhillDrapedPoints(northRidgeCoords, northRidgeStartY, mainPts[0].y, 6.0);
   const northRidgeTrail = registerTrail(
     'northridge', 'KOMOREBI NORTH PEAK', 'blue', 6.4, 'dirt', northRidgePts,
     (s, len) =>
@@ -1205,13 +1278,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 24: PINE CREEK GULLY (Black Mid-West Corridor — Canyon Gap, Skinny, Log Ride, Drop)
   const westChuteCoords: Array<[number, number]> = [
-    [-445, -280], [-555, -405], [-585, -565], [-565, -745], [-615, -935], [-575, -1135],
+    [-445, -280], [-555, -405], [-585, -565], [-580, -748], [-615, -935], [-575, -1135],
     [-605, -1330], [-540, -1505], [-490, -1635], [-475, -1695], [-475, -1740], [-475, -1798],
   ];
   const westChutePts = downhillDrapedPoints(westChuteCoords, summitWestPts[2].y, 12.2, 2.5);
+  westChutePts[3].y = highlandCrossPts[3].y;
   westChutePts[westChutePts.length - 3].y = 12.25;
   westChutePts[westChutePts.length - 2].y = 12.2;
   westChutePts[westChutePts.length - 1].y = 12.2;
+  finalizeTrailHeights(westChutePts, [0, 3, westChutePts.length - 3, westChutePts.length - 2, westChutePts.length - 1], 1.5, 0.40);
   const westChuteTrail = registerTrail(
     'westchute', 'PINE CREEK GULLY', 'black', 5.4, 'dirt', westChutePts,
     (s, len) =>
@@ -1223,13 +1298,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 25: MAPLE COULOIR (Black Mid-East Corridor — Rock Slab, Whale-Tail, Shark-Fin, Canyon Gap, Drop)
   const eastChuteCoords: Array<[number, number]> = [
-    [455, -258], [565, -390], [595, -555], [570, -735], [625, -925], [590, -1125],
+    [455, -258], [565, -390], [595, -555], [580, -655], [570, -735], [625, -925], [590, -1125],
     [610, -1325], [555, -1500], [515, -1630], [515, -1695], [515, -1740], [515, -1798],
   ];
-  const eastChutePts = downhillDrapedPoints(eastChuteCoords, summitEastPts[4].y, 12.2, 2.5);
+  const eastChutePts = downhillDrapedPoints(eastChuteCoords, summitEastPts[5].y, 12.2, 2.5);
+  eastChutePts[3].y = eastCrossPts[1].y;
   eastChutePts[eastChutePts.length - 3].y = 12.25;
   eastChutePts[eastChutePts.length - 2].y = 12.2;
   eastChutePts[eastChutePts.length - 1].y = 12.2;
+  finalizeTrailHeights(eastChutePts, [0, 3, eastChutePts.length - 3, eastChutePts.length - 2, eastChutePts.length - 1], 1.5, 0.40);
   const eastChuteTrail = registerTrail(
     'eastchute', 'MAPLE COULOIR', 'black', 5.6, 'dirt', eastChutePts,
     (s, len) =>
@@ -1282,10 +1359,12 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 28: ALPINE WEST TRAVERSE (Green High-Mountain Connector + Side Log Ride)
   const upperWestCrossCoords: Array<[number, number]> = [
-    [-665, -20], [-515, -125], [-350, -210], [-215, -275], [-110, -415],
+    [-665, -20], [-590, -165], [-275, -245], [-215, -275], [-110, -415],
   ];
   const upperWestCrossPts = drapedPoints(upperWestCrossCoords);
   upperWestCrossPts[0].y = nwGlacierPts[2].y;
+  upperWestCrossPts[1].y = glacierWestPts[2].y;
+  upperWestCrossPts[2].y = summitWestPts[1].y;
   upperWestCrossPts[3].y = alpinePts[3].y;
   upperWestCrossPts[4].y = westPts[1].y;
   const upperWestCrossTrail = registerTrail(
@@ -1299,10 +1378,12 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 29: ALPINE EAST TRAVERSE (Green High-Mountain Connector + Side Skinny)
   const upperEastCrossCoords: Array<[number, number]> = [
-    [680, -25], [530, -135], [370, -225], [235, -385], [170, -575],
+    [680, -25], [600, -165], [370, -225], [235, -385], [170, -575],
   ];
   const upperEastCrossPts = drapedPoints(upperEastCrossCoords);
   upperEastCrossPts[0].y = neBluffPts[2].y;
+  upperEastCrossPts[1].y = glacierEastPts[2].y;
+  upperEastCrossPts[2].y = summitEastPts[4].y;
   upperEastCrossPts[3].y = sunrisePts[1].y;
   upperEastCrossPts[4].y = innerEastPts[1].y;
   const upperEastCrossTrail = registerTrail(
@@ -1316,16 +1397,18 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 30: CANYON WEST TRAVERSE (Blue Cross-Connector + Side Rock Steps)
   const lowerWestCrossCoords: Array<[number, number]> = [
-    [-880, -795], [-755, -875], [-615, -935], [-520, -1100], [-355, -1205], [-245, -1235], [-130, -1265], [-60, -1380],
+    [-880, -795], [-775, -885], [-615, -935], [-520, -1100], [-355, -1205], [-245, -1235], [-130, -1265], [-60, -1380],
   ];
   const lowerWestCrossPts = drapedPoints(lowerWestCrossCoords);
   lowerWestCrossPts[0].y = westCanyonPts[3].y;
+  lowerWestCrossPts[1].y = glacierWestPts[6].y;
   lowerWestCrossPts[2].y = westChutePts[4].y;
   lowerWestCrossPts[3].y = shadowPts[4].y;
   lowerWestCrossPts[4].y = woodsFlowPts[1].y;
   lowerWestCrossPts[5].y = westPts[8].y;
   lowerWestCrossPts[6].y = innerWestPts[6].y;
   lowerWestCrossPts[7].y = mainPts[21].y;
+  finalizeTrailHeights(lowerWestCrossPts, [0, 1, 2, 3, 4, 5, 6, 7], 0, 0.38);
   const lowerWestCrossTrail = registerTrail(
     'lowerwestcross', 'CANYON WEST TRAVERSE', 'blue', 5.0, 'dirt', lowerWestCrossPts,
     (s, len) =>
@@ -1338,22 +1421,24 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 31: GLADE EAST TRAVERSE (Blue Cross-Connector + Optional Seesaw)
   const lowerEastCrossCoords: Array<[number, number]> = [
-    [885, -805], [745, -880], [625, -925], [520, -955], [395, -1065], [235, -1180], [115, -1330], [10, -1475],
+    [885, -805], [775, -885], [625, -925], [520, -955], [395, -1065], [235, -1180], [115, -1330], [10, -1475],
   ];
   const lowerEastCrossPts = drapedPoints(lowerEastCrossCoords);
   lowerEastCrossPts[0].y = eastBluffPts[3].y;
-  lowerEastCrossPts[2].y = eastChutePts[4].y;
+  lowerEastCrossPts[1].y = glacierEastPts[6].y;
+  lowerEastCrossPts[2].y = eastChutePts[5].y;
   lowerEastCrossPts[3].y = sunrisePts[5].y;
   lowerEastCrossPts[5].y = eastPts[7].y;
   lowerEastCrossPts[6].y = innerEastPts[6].y;
   lowerEastCrossPts[7].y = mainPts[22].y;
+  finalizeTrailHeights(lowerEastCrossPts, [0, 1, 2, 3, 5, 6, 7], 0, 0.38);
   const lowerEastCrossTrail = registerTrail(
     'lowereastcross', 'GLADE EAST TRAVERSE', 'blue', 5.0, 'dirt', lowerEastCrossPts,
     (s, len) =>
       rollerPack(s, len * .26, 3, 18, 1.5)
       + tabletop(s, len * .54, 9, 6, 10, 2.3)
-      + bridgeBump(s, len * .68, 1.8, 9.5, 1.85)
-      + tabletop(s, len * .82, 10, 6, 10, 2.5),
+      + bridgeBump(s, len * .75, 1.8, 9.5, 1.85)
+      + tabletop(s, len * .84, 10, 6, 10, 2.5),
     () => false
   );
 
@@ -1465,8 +1550,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Trail 2: KOMOREBI JUMP LINE (BLACK) — Dual Canyon Gaps, Shark-Fin, Drop
   addOpt(eastTrail, 'gap', .41, -1, 22.0, { height: 3.5, lipLen: 14, gapLen: 20, landLen: 13 });
-  addOpt(eastTrail, 'sharkfin', .61, 1, 18.0, { height: 3.1 });
-  addOpt(eastTrail, 'gap', .69, -1, 21.5, { height: 3.6, lipLen: 14, gapLen: 19, landLen: 13 });
+  addOpt(eastTrail, 'sharkfin', .59, 1, 18.0, { height: 3.1 });
+  addOpt(eastTrail, 'gap', .725, -1, 21.5, { height: 3.6, lipLen: 14, gapLen: 19, landLen: 13 });
   addOpt(eastTrail, 'drop', .835, -1, 19.0, { height: 2.5 });
 
   // Trail 7: SHADOW PINE SINGLETRACK (PRO ◆◆) — Rock Steps, Skinny, Committed Gap, Drop, Log Ride, Lower Gap
@@ -1555,12 +1640,12 @@ export function createWorld(materialFactory: MaterialFactory): World {
   addSideHard(crossTrail, 'seesaw', .28, 1, 16.0, { coreHalf: 10, halfSpan: 24 });
   addSideHard(crossTrail, 'skinny', .75, -1, 16.0, { coreHalf: 10, halfSpan: 24 });
   // Trail 4: RIVERSIDE SINGLETRACK (GREEN)
-  addSideHard(riverTrail, 'logride', .28, -1, 16.0, { height: .85 });
-  addSideHard(riverTrail, 'seesaw', .75, 1, 16.0);
+  addSideHard(riverTrail, 'logride', .215, -1, 16.0, { height: .85 });
+  addSideHard(riverTrail, 'seesaw', .73, 1, 16.0);
   // Trail 6: ALPINE CREST FLOW (GREEN)
   addSideHard(alpineTrail, 'skinny', .52, 1, 16.0, { coreHalf: 10, halfSpan: 24 });
   // Trail 16: HIGHLAND TRAVERSE (GREEN)
-  addSideHard(highlandCrossTrail, 'logride', .54, -1, 16.0, { coreHalf: 10, halfSpan: 24, height: .85 });
+  addSideHard(highlandCrossTrail, 'logride', .72, 1, 16.0, { coreHalf: 10, halfSpan: 24, height: .85 });
   // Trail 18: KOMOREBI WOODS FLOW (GREEN)
   addSideHard(woodsFlowTrail, 'logride', .50, 1, 16.5, { height: .88 });
   addSideHard(woodsFlowTrail, 'seesaw', .82, -1, 16.5);
@@ -1620,7 +1705,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     { trail: eastTrail, frac: .545, side: 1, span: 38, height: 4.1 },
     { trail: eastTrail, frac: .795, side: -1, span: 34, height: 3.8 },
     { trail: alpineTrail, frac: .88, side: -1, span: 30, height: 3.5 },
-    { trail: shadowTrail, frac: .43, side: 1, span: 34, height: 3.8 },
+    { trail: shadowTrail, frac: .34, side: -1, span: 34, height: 3.8 },
     { trail: shadowTrail, frac: .865, side: -1, span: 32, height: 3.7 },
     { trail: sunriseTrail, frac: .22, side: 1, span: 34, height: 3.9 },
     { trail: sunriseTrail, frac: .59, side: -1, span: 32, height: 3.7 },
@@ -1662,48 +1747,73 @@ export function createWorld(materialFactory: MaterialFactory): World {
     { trail: innerWestTrail, frac: .43, len: 22 },
   ];
 
-  const _nRes = {
-    dist1: Infinity, trail1: 0, idx1: 0,
-    dist2: Infinity, trail2: -1, idx2: 0,
-  };
+  const MAX_NEAR = 4;
+  const _nearTrailIdx = new Int32Array(MAX_NEAR);
+  const _nearSampleIdx = new Int32Array(MAX_NEAR);
+  const _nearDistSq = new Float64Array(MAX_NEAR);
+  const _nearDist = new Float64Array(MAX_NEAR);
+  let _nearCount = 0;
 
-  function queryNearestTwoTrails(x: number, z: number) {
+  function queryNearestTrails(x: number, z: number): number {
     const bx = Math.floor(x / trailBucket), bz = Math.floor(z / trailBucket);
-    let d1 = Infinity, t1 = -1, i1 = 0;
-    let d2 = Infinity, t2 = -1, i2 = 0;
+    _nearCount = 0;
+    for (let m = 0; m < MAX_NEAR; m++) {
+      _nearTrailIdx[m] = -1;
+      _nearSampleIdx[m] = 0;
+      _nearDistSq[m] = Infinity;
+      _nearDist[m] = Infinity;
+    }
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const cell = trailGrid.get(`${bx + dx},${bz + dz}`);
         if (!cell) continue;
         for (let j = 0; j < cell.length; j++) {
           const entry = cell[j];
-          const p = trails[entry.trailIdx].centers[entry.sampleIdx];
+          const tIdx = entry.trailIdx;
+          const p = trails[tIdx].centers[entry.sampleIdx];
           const d = (x - p.x) ** 2 + (z - p.z) ** 2;
-          if (entry.trailIdx === t1) {
-            if (d < d1) { d1 = d; i1 = entry.sampleIdx; }
-          } else if (d < d1) {
-            d2 = d1; t2 = t1; i2 = i1;
-            d1 = d; t1 = entry.trailIdx; i1 = entry.sampleIdx;
-          } else if (entry.trailIdx === t2) {
-            if (d < d2) { d2 = d; i2 = entry.sampleIdx; }
-          } else if (d < d2) {
-            d2 = d; t2 = entry.trailIdx; i2 = entry.sampleIdx;
+
+          let existing = -1;
+          for (let m = 0; m < _nearCount; m++) {
+            if (_nearTrailIdx[m] === tIdx) { existing = m; break; }
+          }
+          if (existing >= 0) {
+            if (d < _nearDistSq[existing]) {
+              _nearDistSq[existing] = d;
+              _nearSampleIdx[existing] = entry.sampleIdx;
+              let pos = existing;
+              while (pos > 0 && _nearDistSq[pos] < _nearDistSq[pos - 1]) {
+                const td = _nearDistSq[pos - 1], tt = _nearTrailIdx[pos - 1], ti = _nearSampleIdx[pos - 1];
+                _nearDistSq[pos - 1] = _nearDistSq[pos]; _nearTrailIdx[pos - 1] = _nearTrailIdx[pos]; _nearSampleIdx[pos - 1] = _nearSampleIdx[pos];
+                _nearDistSq[pos] = td; _nearTrailIdx[pos] = tt; _nearSampleIdx[pos] = ti;
+                pos--;
+              }
+            }
+          } else if (_nearCount < MAX_NEAR || d < _nearDistSq[_nearCount - 1]) {
+            let insertAt = _nearCount < MAX_NEAR ? _nearCount++ : MAX_NEAR - 1;
+            while (insertAt > 0 && d < _nearDistSq[insertAt - 1]) {
+              _nearDistSq[insertAt] = _nearDistSq[insertAt - 1];
+              _nearTrailIdx[insertAt] = _nearTrailIdx[insertAt - 1];
+              _nearSampleIdx[insertAt] = _nearSampleIdx[insertAt - 1];
+              insertAt--;
+            }
+            _nearDistSq[insertAt] = d;
+            _nearTrailIdx[insertAt] = tIdx;
+            _nearSampleIdx[insertAt] = entry.sampleIdx;
           }
         }
       }
     }
-    _nRes.dist1 = t1 >= 0 ? Math.sqrt(d1) : Infinity;
-    _nRes.trail1 = t1 >= 0 ? t1 : 0;
-    _nRes.idx1 = i1;
-    _nRes.dist2 = t2 >= 0 ? Math.sqrt(d2) : Infinity;
-    _nRes.trail2 = t2;
-    _nRes.idx2 = i2;
-    return _nRes;
+    for (let m = 0; m < _nearCount; m++) {
+      _nearDist[m] = Math.sqrt(_nearDistSq[m]);
+    }
+    return _nearCount;
   }
 
   function nearestTrail(x: number, z: number) {
-    const r = queryNearestTwoTrails(x, z);
-    return { distance: r.dist1, trailIdx: r.trail1, index: r.idx1 };
+    const count = queryNearestTrails(x, z);
+    if (count === 0) return { distance: Infinity, trailIdx: 0, index: 0 };
+    return { distance: _nearDist[0], trailIdx: _nearTrailIdx[0], index: _nearSampleIdx[0] };
   }
 
   function riverAndBridgeHeight(x: number, z: number, base: number): number {
@@ -1726,13 +1836,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   }
 
   function computeBermTurn(tr: BuiltTrail, k: number): number {
-    const k0 = Math.max(0, k - 10);
-    const k1 = Math.min(tr.count, k + 10);
-    if (k1 <= k0) return 0;
-    const t0 = tr.tangents[k0];
-    const t1 = tr.tangents[k1];
-    const r0 = tr.rights[k0];
-    return (t1.x * r0.x + t1.z * r0.z) * (20 / (k1 - k0));
+    return tr.turns[THREE.MathUtils.clamp(k, 0, tr.count)];
   }
 
   const _evalOut = { y: 0, bypassEdgeDist: Infinity };
@@ -1791,21 +1895,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
     let optFeatH = 0;
     let optGapActive = false;
     let minBypassEdgeDist = Infinity;
+    let bypassSuppress = 0;
     let bermBypassFade = 1;
     for (let oi = 0; oi < tr.optFeatures.length; oi++) {
       const opt = tr.optFeatures[oi];
       const dS = Math.abs(along - opt.centerS);
       if (dS <= opt.halfSpan + 8) {
         const bell = bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan);
-        if (opt.hasBypass && dS <= opt.halfSpan) {
+        const sep = smooth(.14, .48, bell);
+        if (opt.hasBypass && sep > 0) {
           const bLat = opt.bOffset * bell;
           const bDist = Math.abs(signedLat - bLat) - 3.6;
-          if (bDist < minBypassEdgeDist) minBypassEdgeDist = bDist;
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 5.5, bDist)));
+          const adjDist = bDist + (1 - sep) * 32;
+          if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
         const spurLat = opt.hardOnSide ? opt.sideOffset * bell : 0;
-        if (opt.hardOnSide && dS <= opt.halfSpan) {
+        if (opt.hardOnSide && sep > 0) {
           const sDist = Math.abs(signedLat - spurLat) - 3.6;
-          if (sDist < minBypassEdgeDist) minBypassEdgeDist = sDist;
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 5.5, sDist)));
+          const adjDist = sDist + (1 - sep) * 32;
+          if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
         const dHardLat = signedLat - spurLat;
         const absHardLat = Math.abs(dHardLat);
@@ -1825,7 +1935,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
           if (finEnv > 0) optFeatH += sharkFinProfile(along, opt.centerS, opt.height) * finEnv;
         } else if (opt.kind === 'skybridge') {
           const gullyEnv = (1 - smooth(4, 13, dS)) * (1 - smooth(2.6, 5.8, absHardLat));
-          if (gullyEnv > 0) optFeatH -= 2.2 * gullyEnv;
+          if (gullyEnv > 0) optFeatH -= 1.45 * gullyEnv;
         } else if (opt.kind === 'gap') {
           const lipS = opt.centerS - opt.gapLen * .5;
           if (along > lipS + 1.2 && along < lipS + opt.gapLen - 1.2 && absHardLat < opt.aHalfW + 2.8) {
@@ -1837,7 +1947,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
       }
     }
 
-    const bypassFlatFade = minBypassEdgeDist < 5.5 ? smooth(0, 5.5, minBypassEdgeDist) : 1;
+    const bypassFlatFade = 1 - bypassSuppress;
     const baseFeat = tr.featureHeight(along);
     const isAnyGap = tr.isGap(along) || optGapActive;
     const gapMask = (isAnyGap ? 1 : (1 - smooth(halfW + 1, halfW + 8, dist))) * bypassFlatFade;
@@ -1878,38 +1988,41 @@ export function createWorld(materialFactory: MaterialFactory): World {
   function baseTrailHeight(x: number, z: number): number {
     const raw = rawHeight(x, z);
     let trailY = raw;
-    const n = queryNearestTwoTrails(x, z);
-    if (n.dist1 <= 52) {
-      const tr1 = trails[n.trail1];
-      const hw1 = tr1.width * .5;
-      const tr2 = n.trail2 >= 0 && n.dist2 <= 52 ? trails[n.trail2] : null;
-      const hw2 = tr2 ? tr2.width * .5 : 0;
-      const e1 = evalTrailBedAndOffset(tr1, n.idx1, n.dist1, n.dist2, hw2, x, z);
-      const y1 = e1.y;
-      const b1 = e1.bypassEdgeDist;
+    const nCount = queryNearestTrails(x, z);
+    if (nCount > 0 && _nearDist[0] <= 52) {
+      let wSum = 0, weightedY = 0;
+      let invSum = 0, invWeightedY = 0;
+      let effEdgeDist = Infinity;
 
-      let targetY = y1;
-      let effEdgeDist = Math.min(n.dist1 - hw1, b1);
-      if (tr2) {
-        const e2 = evalTrailBedAndOffset(tr2, n.idx2, n.dist2, n.dist1, hw1, x, z);
-        const y2 = e2.y;
-        const b2 = e2.bypassEdgeDist;
-        const dEff1 = Math.min(n.dist1 - hw1, b1);
-        const dEff2 = Math.min(n.dist2 - hw2, b2);
-        const w1 = 1 - smooth(-1.5, 16, dEff1);
-        const w2 = 1 - smooth(-1.5, 16, dEff2);
-        const wSum = w1 + w2;
-        if (wSum > 1e-4) {
-          targetY = (y1 * w1 + y2 * w2) / wSum;
-        } else {
-          const inv1 = 1 / Math.max(1, dEff1);
-          const inv2 = 1 / Math.max(1, dEff2);
-          targetY = (y1 * inv1 + y2 * inv2) / (inv1 + inv2);
+      for (let m = 0; m < nCount; m++) {
+        const distM = _nearDist[m];
+        if (distM > 52) break;
+        const trM = trails[_nearTrailIdx[m]];
+        const hwM = trM.width * .5;
+        let otherDist = Infinity, otherHalfW = 0;
+        for (let k = 0; k < nCount; k++) {
+          if (k === m || _nearDist[k] > 52) continue;
+          if (_nearDist[k] < otherDist) {
+            otherDist = _nearDist[k];
+            otherHalfW = trails[_nearTrailIdx[k]].width * .5;
+          }
         }
-        effEdgeDist = Math.min(dEff1, dEff2);
+        const eM = evalTrailBedAndOffset(trM, _nearSampleIdx[m], distM, otherDist, otherHalfW, x, z);
+        const yM = eM.y;
+        const dEffM = Math.min(distM - hwM, eM.bypassEdgeDist);
+        if (dEffM < effEdgeDist) effEdgeDist = dEffM;
+        const wM = 1 - smooth(-1.5, 18, dEffM);
+        wSum += wM;
+        weightedY += yM * wM;
+        const inv = 1 / Math.max(1, dEffM);
+        invSum += inv;
+        invWeightedY += yM * inv;
       }
+
+      const targetY = wSum > 1e-4 ? weightedY / wSum : weightedY / Math.max(1e-4, invSum) + 0 * invWeightedY;
+      const finalTargetY = wSum > 1e-4 ? targetY : invWeightedY / invSum;
       const shoulderBlend = smooth(2.5, 34, effEdgeDist);
-      trailY = THREE.MathUtils.lerp(targetY, raw, shoulderBlend);
+      trailY = THREE.MathUtils.lerp(finalTargetY, raw, shoulderBlend);
     }
 
     const parkDist = Math.hypot(x - PARK_X, z - PARK_Z);
@@ -1963,10 +2076,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       yaw: Math.atan2(-tan.x, -tan.z),
       halfLen: 6.2,
       halfWidth: 1.05,
-      maxAngle: .19,
-      angle: .19,
+      maxAngle: .11,
+      angle: .11,
       vel: 0,
-      fulcrumY: baseTrailHeight(origin.x, origin.z) + 1.25,
+      fulcrumY: baseTrailHeight(origin.x, origin.z) + .72,
       beam: null,
     });
   }
@@ -1978,10 +2091,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
     yaw: 0,
     halfLen: 5.4,
     halfWidth: 1.0,
-    maxAngle: .19,
-    angle: .19,
+    maxAngle: .11,
+    angle: .11,
     vel: 0,
-    fulcrumY: baseTrailHeight(377, -1576) + 1.18,
+    fulcrumY: baseTrailHeight(377, -1576) + .70,
     beam: null,
   });
 
@@ -2000,38 +2113,38 @@ export function createWorld(materialFactory: MaterialFactory): World {
       }
     }
     // Elevated Sky-Bridges & Peeled Log Rides (along A-Lines or side spurs)
-    const n = queryNearestTwoTrails(x, z);
-    if (n.dist1 < 26) {
-      const tr = trails[n.trail1];
-      if (tr.optFeatures.length > 0) {
-        const k = n.idx1;
-        const k0 = Math.max(0, k - 1), k1 = Math.min(tr.count, k + 1);
-        const a = tr.centers[k0], b = tr.centers[k1];
-        const dx = b.x - a.x, dz = b.z - a.z;
-        const denom = Math.max(1e-4, dx * dx + dz * dz);
-        const t = THREE.MathUtils.clamp(((x - a.x) * dx + (z - a.z) * dz) / denom, 0, 1);
-        const along = (k0 + t * (k1 - k0)) * tr.ds;
-        const bed = THREE.MathUtils.lerp(a.y, b.y, t);
-        const cx = THREE.MathUtils.lerp(a.x, b.x, t);
-        const cz = THREE.MathUtils.lerp(a.z, b.z, t);
-        const rVec = tr.rights[k];
-        const signedLat = (x - cx) * rVec.x + (z - cz) * rVec.z;
-        for (let oi = 0; oi < tr.optFeatures.length; oi++) {
-          const opt = tr.optFeatures[oi];
-          const spurLat = opt.hardOnSide ? opt.sideOffset * bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan) : 0;
-          const absLat = Math.abs(signedLat - spurLat);
-          if (opt.kind === 'skybridge') {
-            if (Math.abs(along - opt.centerS) <= 20.5 && absLat <= 1.72) {
-              const deckY = bed + skyBridgeDeckProfile(along, opt.centerS, opt.height) + .08;
-              const edgeDrop = absLat > 1.48 ? (absLat - 1.48) * 1.6 : 0;
-              if (deckY - edgeDrop > h) h = deckY - edgeDrop;
-            }
-          } else if (opt.kind === 'logride') {
-            if (Math.abs(along - opt.centerS) <= 11.5 && absLat <= 1.08) {
-              const crownY = bed + logRideProfile(along, opt.centerS, opt.height) + .06;
-              const sideRoll = absLat > .60 ? (absLat - .60) * 1.4 : 0;
-              if (crownY - sideRoll > h) h = crownY - sideRoll;
-            }
+    const nCount = queryNearestTrails(x, z);
+    for (let m = 0; m < nCount; m++) {
+      if (_nearDist[m] >= 26) break;
+      const tr = trails[_nearTrailIdx[m]];
+      if (tr.optFeatures.length === 0) continue;
+      const k = _nearSampleIdx[m];
+      const k0 = Math.max(0, k - 1), k1 = Math.min(tr.count, k + 1);
+      const a = tr.centers[k0], b = tr.centers[k1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const denom = Math.max(1e-4, dx * dx + dz * dz);
+      const t = THREE.MathUtils.clamp(((x - a.x) * dx + (z - a.z) * dz) / denom, 0, 1);
+      const along = (k0 + t * (k1 - k0)) * tr.ds;
+      const bed = THREE.MathUtils.lerp(a.y, b.y, t);
+      const cx = THREE.MathUtils.lerp(a.x, b.x, t);
+      const cz = THREE.MathUtils.lerp(a.z, b.z, t);
+      const rVec = tr.rights[k];
+      const signedLat = (x - cx) * rVec.x + (z - cz) * rVec.z;
+      for (let oi = 0; oi < tr.optFeatures.length; oi++) {
+        const opt = tr.optFeatures[oi];
+        const spurLat = opt.hardOnSide ? opt.sideOffset * bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan) : 0;
+        const absLat = Math.abs(signedLat - spurLat);
+        if (opt.kind === 'skybridge') {
+          if (Math.abs(along - opt.centerS) <= 20.5 && absLat <= 2.35) {
+            const deckY = bed + skyBridgeDeckProfile(along, opt.centerS, opt.height) + .08;
+            const edgeDrop = smooth(1.45, 2.35, absLat) * 2.8;
+            if (deckY - edgeDrop > h) h = deckY - edgeDrop;
+          }
+        } else if (opt.kind === 'logride') {
+          if (Math.abs(along - opt.centerS) <= 11.5 && absLat <= 1.45) {
+            const crownY = bed + logRideProfile(along, opt.centerS, opt.height) + .06;
+            const sideRoll = smooth(.62, 1.45, absLat) * 1.4;
+            if (crownY - sideRoll > h) h = crownY - sideRoll;
           }
         }
       }
@@ -2170,7 +2283,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (tr === upperWestCrossTrail && Math.abs(along - tr.length * .62) < 9.0 && Math.abs(signedLat) < 2.0) return 'wood';
       if (tr === upperEastCrossTrail && Math.abs(along - tr.length * .32) < 9.0 && Math.abs(signedLat) < 2.0) return 'wood';
       if (tr === lowerWestCrossTrail && Math.abs(along - tr.length * .35) < 8.0 && Math.abs(signedLat) < 1.3) return 'wood';
-      if (tr === lowerEastCrossTrail && Math.abs(along - tr.length * .68) < 9.0 && Math.abs(signedLat) < 2.0) return 'wood';
+      if (tr === lowerEastCrossTrail && Math.abs(along - tr.length * .75) < 9.0 && Math.abs(signedLat) < 2.0) return 'wood';
       for (const rg of rockGardenCenters) {
         if (rg.trail === tr && Math.abs(along - rg.frac * tr.length) < rg.len * .5) return 'rock';
       }
@@ -2427,10 +2540,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const turn = computeBermTurn(tr, i);
       const endFade = smooth(18, 52, along) * smooth(18, 55, tr.length - along);
       const bridgeFade = smooth(bridgeHalfL + 8, bridgeHalfL + 28, Math.abs(c.z - bridgeZ));
-      const near = queryNearestTwoTrails(c.x, c.z);
-      const otherIdx = near.trail1 === trailIdx ? near.trail2 : near.trail1;
-      const otherDist = near.trail1 === trailIdx ? near.dist2 : near.dist1;
-      const jClear = otherIdx >= 0 ? smooth(trails[otherIdx].width * .5 + 1.5, trails[otherIdx].width * .5 + 15, otherDist) : 1;
+      const nCount = queryNearestTrails(c.x, c.z);
+      let jClear = 1;
+      for (let m = 0; m < nCount; m++) {
+        if (_nearTrailIdx[m] === trailIdx) continue;
+        const ohw = trails[_nearTrailIdx[m]].width * .5;
+        jClear = Math.min(jClear, smooth(ohw + 1.5, ohw + 15, _nearDist[m]));
+      }
       const turnMag = Math.pow(smooth(.05, .62, Math.abs(turn)), .75) * endFade * bridgeFade * jClear;
       const leftExt = turn > 0 ? turnMag * bermWiden : 0;
       const rightExt = turn < 0 ? turnMag * bermWiden : 0;
@@ -2561,10 +2677,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
         if (Math.abs(wz - bridgeZ) < bridgeHalfL + 3) continue;
         if (Math.hypot(wx - PARK_X, wz - PARK_Z) < 105) continue;
         if (Math.abs(wx - BASE_X) < 126 && wz < -1796 && wz > -2066) continue;
-        const near = queryNearestTwoTrails(wx, wz);
-        const otherIdx = near.trail1 === trailIdx ? near.trail2 : near.trail1;
-        const otherDist = near.trail1 === trailIdx ? near.dist2 : near.dist1;
-        if (otherIdx >= 0 && otherDist < trails[otherIdx].width * .62 + 1.8) continue;
+        const nCount = queryNearestTrails(wx, wz);
+        let hitOtherTrail = false;
+        for (let m = 0; m < nCount; m++) {
+          if (_nearTrailIdx[m] !== trailIdx && _nearDist[m] < trails[_nearTrailIdx[m]].width * .62 + 1.8) {
+            hitOtherTrail = true;
+            break;
+          }
+        }
+        if (hitOtherTrail) continue;
         allMarkers.push({
           pos: new THREE.Vector3(wx, baseTrailHeight(wx, wz) + .1, wz),
           yaw: Math.atan2(-tr.tangents[i].x, -tr.tangents[i].z),
@@ -2587,6 +2708,61 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const bridgeRailMat = materialFactory(0x523e2d, 'wood');
   const rockMat = materialFactory(0x79848a, 'rock');
   const slabMat = materialFactory(0x6d787e, 'rock');
+
+  function nearBypass(x: number, z: number, clearance = 9.5): boolean {
+    const nCount = queryNearestTrails(x, z);
+    for (let m = 0; m < nCount; m++) {
+      if (_nearDist[m] > 34) break;
+      const tr = trails[_nearTrailIdx[m]];
+      if (tr.optFeatures.length === 0) continue;
+      const k = _nearSampleIdx[m];
+      const along = k * tr.ds;
+      const signedLat = (x - tr.centers[k].x) * tr.rights[k].x + (z - tr.centers[k].z) * tr.rights[k].z;
+      for (let oi = 0; oi < tr.optFeatures.length; oi++) {
+        const opt = tr.optFeatures[oi];
+        if (Math.abs(along - opt.centerS) <= opt.halfSpan + 5) {
+          const bell = bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan);
+          if (opt.hasBypass) {
+            const bLat = opt.bOffset * bell;
+            if (Math.abs(signedLat - bLat) < clearance) return true;
+          }
+          if (opt.hardOnSide) {
+            const sLat = opt.sideOffset * bell;
+            if (Math.abs(signedLat - sLat) < clearance) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function isClearOfTrailsAndParks(px: number, pz: number, extraClear = 2.2): boolean {
+    const nCount = queryNearestTrails(px, pz);
+    for (let m = 0; m < nCount; m++) {
+      if (_nearDist[m] <= trails[_nearTrailIdx[m]].width * .5 + extraClear) return false;
+    }
+    if (nearBypass(px, pz, 3.8 + extraClear)) return false;
+    if (Math.abs(pz - bridgeZ) < bridgeHalfL + 3) return false;
+    if (Math.hypot(px, pz) < 11) return false;
+    if (Math.hypot(px - PARK_X, pz - PARK_Z) < 130) {
+      const oz = THREE.MathUtils.clamp(pz - PUMP_Z, -PUMP_HALF_S, PUMP_HALF_S);
+      if (Math.abs(Math.hypot(px - PUMP_X, (pz - PUMP_Z) - oz) - PUMP_R) < 6.8 + extraClear * .5) return false;
+      if (px >= 344 - extraClear && px <= 372 + extraClear && pz <= -1445 + extraClear && pz >= -1498 - extraClear) return false;
+      if (Math.abs(px - 377) < 3.6 + extraClear && pz <= -1512 + extraClear && pz >= -1586 - extraClear) return false;
+      if (Math.abs(px - 256) < 4.8 + extraClear && pz <= -1532 + extraClear && pz >= -1614 - extraClear) return false;
+      if (Math.abs(px - 326) < 5.6 + extraClear && pz <= -1554 + extraClear && pz >= -1582 - extraClear) return false;
+      if (px >= 385 && px <= 402 + extraClear && pz <= -1520 && pz >= -1580) return false;
+    }
+    if (Math.abs(px - BASE_X) < 120 && pz < -1798 && pz > -2060) {
+      if (px > -47 && px < 47 && pz < -1799 && pz > -2008) return false;
+      for (let li = 0; li < basePumpLoops.length; li++) {
+        const loop = basePumpLoops[li];
+        const hit = nearestPumpPoint(loop, px, pz);
+        if (hit.distSq < (loop.width * .5 + 2.8 + extraClear) ** 2) return false;
+      }
+    }
+    return true;
+  }
 
   function sampleTrailAt(tr: BuiltTrail, s: number, outC: THREE.Vector3, outT: THREE.Vector3, outR: THREE.Vector3) {
     const f = THREE.MathUtils.clamp(s / tr.ds, 0, tr.count - 1);
@@ -2617,11 +2793,11 @@ export function createWorld(materialFactory: MaterialFactory): World {
       // Rear vertical framing post + diagonal knee brace every 3rd slat
       if (slatIdx % 3 === 0) {
         const outerX = wx + _tr.x * wr.side * 2.2, outerZ = wz + _tr.z * wr.side * 2.2;
-        const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.6, .22), bridgeRailMat);
-        post.position.set(outerX, yBase + .5, outerZ);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.0, .22), bridgeRailMat);
+        post.position.set(outerX, yBase + .25, outerZ);
         wallGroup.add(post);
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.8, .16), bridgeRailMat);
-        brace.position.set(outerX + _tr.x * wr.side * .7, yBase + .1, outerZ + _tr.z * wr.side * .7);
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.4, .16), bridgeRailMat);
+        brace.position.set(outerX + _tr.x * wr.side * .7, yBase - .1, outerZ + _tr.z * wr.side * .7);
         brace.rotation.set(0, yaw, -wr.side * .55, 'YXZ');
         wallGroup.add(brace);
       }
@@ -2650,24 +2826,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
       plank.position.set(0, (py - lipY) + .15, z);
       dropGroup.add(plank);
     }
-    // 2 longitudinal stringers + 4 framing posts + diagonal knee braces
+    // 2 longitudinal stringers + 4 framing posts + diagonal knee braces (always kept cleanly below deck)
     for (const sx of [-1.9, 1.9]) {
-      const stringer = new THREE.Mesh(new THREE.BoxGeometry(.24, .28, 5.4), bridgeRailMat);
-      stringer.position.set(sx, -.08, 0);
+      const stringer = new THREE.Mesh(new THREE.BoxGeometry(.24, .28, 5.0), bridgeRailMat);
+      stringer.position.set(sx, -.12, -.1);
       dropGroup.add(stringer);
-      for (const sz of [-2.2, 2.0]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(.26, 4.2, .26), bridgeRailMat);
-        post.position.set(sx, -2.15, sz);
+      for (const sz of [-.35, 1.85]) {
+        const px = cx + r.x * sx - t.x * sz, pz = cz + r.z * sx - t.z * sz;
+        const deckLocalY = sz < 0 ? 0 : (baseTrailHeight(px, pz) - lipY);
+        const topLocalY = Math.min(-.18, deckLocalY - .14);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(.26, 4.0, .26), bridgeRailMat);
+        post.position.set(sx, topLocalY - 2.0, sz);
         dropGroup.add(post);
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.2, .16), bridgeRailMat);
-        brace.position.set(sx, -1.1, sz - Math.sign(sz) * .65);
-        brace.rotation.x = Math.sign(sz) * .65;
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.0, .16), bridgeRailMat);
+        brace.position.set(sx, topLocalY - 1.15, sz - .55);
+        brace.rotation.x = .55;
         dropGroup.add(brace);
       }
     }
-    // Cross-brace between front posts
+    // Cross-brace between front posts (under cantilevered lip)
     const xBrace = new THREE.Mesh(new THREE.BoxGeometry(4.2, .18, .18), bridgeRailMat);
-    xBrace.position.set(0, -1.6, -2.2);
+    xBrace.position.set(0, -1.65, -.35);
     xBrace.rotation.z = .35;
     dropGroup.add(xBrace);
     group.add(dropGroup);
@@ -2690,8 +2869,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       ladder.add(plank);
       if (k % 3 === 0) {
         for (const side of [-1, 1]) {
+          const pxPost = px + right.x * side * (width * .42), pzPost = pz + right.z * side * (width * .42);
+          const topY = Math.min(py, baseTrailHeight(pxPost, pzPost)) - .14;
           const post = new THREE.Mesh(new THREE.BoxGeometry(.20, 2.4, .20), bridgeRailMat);
-          post.position.set(px + right.x * side * (width * .42), py - 1.0, pz + right.z * side * (width * .42));
+          post.position.set(pxPost, topY - 1.2, pzPost);
           ladder.add(post);
         }
         // X cross-bracing beneath stringers
@@ -2723,11 +2904,28 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   function addSplitSign(opt: OptionalFeature) {
     const tr = opt.trail;
-    const s = Math.max(4, opt.centerS - opt.coreHalf - (opt.halfSpan - opt.coreHalf) * .85);
-    const idx = THREE.MathUtils.clamp(Math.round(s / tr.ds), 0, tr.count);
+    const leadS = (opt.hasBypass || opt.hardOnSide)
+      ? Math.max(4, opt.centerS - opt.halfSpan - 2.5)
+      : Math.max(4, opt.centerS - 18);
+    const idx = THREE.MathUtils.clamp(Math.round(leadS / tr.ds), 0, tr.count);
     const c = tr.centers[idx], t = tr.tangents[idx], r = tr.rights[idx];
-    const lat = opt.bSide * (tr.width * .46);
-    const sx = c.x + r.x * lat, sz = c.z + r.z * lat;
+    const hw = tr.width * .5;
+    let sx = 0, sz = 0, placed = false;
+    const candidates = [
+      opt.bSide * (hw + 3.8),
+      opt.bSide * (hw + 5.2),
+      opt.bSide * (hw + 6.6),
+      -opt.bSide * (hw + 3.8),
+      -opt.bSide * (hw + 5.2),
+    ];
+    for (const lat of candidates) {
+      const cx = c.x + r.x * lat, cz = c.z + r.z * lat;
+      if (isClearOfTrailsAndParks(cx, cz, 3.5)) {
+        sx = cx; sz = cz; placed = true;
+        break;
+      }
+    }
+    if (!placed) return;
     const sy = baseTrailHeight(sx, sz);
     const yaw = Math.atan2(-t.x, -t.z);
     const sign = new THREE.Group();
@@ -2854,11 +3052,11 @@ export function createWorld(materialFactory: MaterialFactory): World {
         const dropH = Math.max(1.2, deckY - groundY + .6);
         for (const side of [-1.25, 1.25]) {
           const post = new THREE.Mesh(new THREE.BoxGeometry(.24, dropH, .24), bridgeRailMat);
-          post.position.set(c.x + r.x * side, deckY - dropH * .5, c.z + r.z * side);
+          post.position.set(c.x + r.x * side, deckY - dropH * .5 - .12, c.z + r.z * side);
           sky.add(post);
         }
         const xBrace = new THREE.Mesh(new THREE.BoxGeometry(2.6, .16, .16), bridgeRailMat);
-        xBrace.position.set(c.x, deckY - Math.min(2.2, dropH * .45), c.z);
+        xBrace.position.set(c.x, deckY - Math.min(2.2, dropH * .45) - .10, c.z);
         xBrace.rotation.set(0, yaw, .44, 'YXZ');
         sky.add(xBrace);
       }
@@ -2926,8 +3124,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       }
       if (d > -2.6 && stepIdx % 2 === 0) {
         for (const sx of [-2.2, 2.2]) {
+          const pxPost = _tc.x + _tr.x * sx, pzPost = _tc.z + _tr.z * sx;
+          const topY = Math.min(yCur, baseTrailHeight(pxPost, pzPost)) - .14;
           const post = new THREE.Mesh(new THREE.BoxGeometry(.26, 4.5, .26), bridgeRailMat);
-          post.position.set(_tc.x + _tr.x * sx, yCur - 2.1, _tc.z + _tr.z * sx);
+          post.position.set(pxPost, topY - 2.25, pzPost);
           gapGroup.add(post);
         }
       }
@@ -3025,8 +3225,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       kicker.add(plank);
       if (d > rampLen * .38 && stepIdx % 3 === 0) {
         for (const side of [-1.8, 1.8]) {
+          const pxPost = _tc.x + _tr.x * side, pzPost = _tc.z + _tr.z * side;
+          const topY = Math.min(yCur, baseTrailHeight(pxPost, pzPost)) - .14;
           const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.4, .22), bridgeRailMat);
-          post.position.set(_tc.x + _tr.x * side, yCur - 1.5, _tc.z + _tr.z * side);
+          post.position.set(pxPost, topY - 1.7, pzPost);
           kicker.add(post);
         }
       }
@@ -3060,8 +3262,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       af.add(plank);
       if (Math.abs(d) < 2.4 && stepIdx % 2 === 0) {
         for (const side of [-1.25, 1.25]) {
+          const pxPost = _tc.x + _tr.x * side, pzPost = _tc.z + _tr.z * side;
+          const topY = Math.min(yCur, baseTrailHeight(pxPost, pzPost)) - .14;
           const post = new THREE.Mesh(new THREE.BoxGeometry(.2, 2.5, .2), bridgeRailMat);
-          post.position.set(_tc.x + _tr.x * side, yCur - 1.15, _tc.z + _tr.z * side);
+          post.position.set(pxPost, topY - 1.25, pzPost);
           af.add(post);
         }
       }
@@ -3075,7 +3279,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   addTrailAFrame(eastCrossTrail, .70, 9.0);
   addTrailAFrame(upperWestCrossTrail, .62, 9.0);
   addTrailAFrame(upperEastCrossTrail, .32, 9.0);
-  addTrailAFrame(lowerEastCrossTrail, .68, 9.0);
+  addTrailAFrame(lowerEastCrossTrail, .75, 9.0);
 
   // Blueprint #6: Dynamic Teeter-Totters (5 live tilting beams across trails & Skills Park)
   const hingeMat = materialFactory(0xe4a84c, 'metal');
@@ -3290,12 +3494,19 @@ export function createWorld(materialFactory: MaterialFactory): World {
       brace.rotation.x = .62;
       parkGroup.add(brace);
     }
-    // Difficulty marker banner post beside entry
+    // Flush painted threshold entry strip on each drop lane (no poles inside the dirt approach)
+    const entryStrip = new THREE.Mesh(new THREE.BoxGeometry(4.2, .08, .42), laneMat);
+    entryStrip.position.set(lane.x, baseTrailHeight(lane.x, -1449.5) + .04, -1449.5);
+    parkGroup.add(entryStrip);
+  }
+  // Outer flank difficulty signposts strictly outside the 346..370 drop dirt apron
+  for (const [sx, col] of [[344.2, DROP_LANES[0].color], [371.8, DROP_LANES[2].color]] as const) {
+    const postY = parkBenchY(-1450);
     const signPost = new THREE.Mesh(new THREE.CylinderGeometry(.08, .1, 2.4, 5), bridgeRailMat);
-    signPost.position.set(lane.x - 2.35, parkBenchY(-1450) + 1.2, -1450);
+    signPost.position.set(sx, postY + 1.2, -1450);
     parkGroup.add(signPost);
-    const badge = new THREE.Mesh(new THREE.BoxGeometry(.7, .45, .1), laneMat);
-    badge.position.set(lane.x - 2.35, parkBenchY(-1450) + 2.15, -1450);
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(.7, .45, .1), flatMaterial(col));
+    badge.position.set(sx, postY + 2.15, -1450);
     parkGroup.add(badge);
   }
 
@@ -3350,7 +3561,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   buildDirtRect(254.8, 257.2, -1612, -1534, 2, 46, worn, .105);
   for (const [fz, fcol] of [[-1543, 0x589b6e], [-1564, 0x4b87a8], [-1587, 0xe97843]] as const) {
     for (const side of [-1, 1]) {
-      const fx = 256 + side * 4.1;
+      const fx = 256 + side * 5.6;
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(.08, .12, 2.8, 5), bridgeRailMat);
       pole.position.set(fx, baseTrailHeight(fx, fz) + 1.4, fz);
       parkGroup.add(pole);
@@ -3372,11 +3583,11 @@ export function createWorld(materialFactory: MaterialFactory): World {
     slat.rotation.set(0, 0, .68, 'YXZ');
     parkGroup.add(slat);
     if (Math.abs(Math.round(z)) % 4 === 0) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.6, .22), bridgeRailMat);
-      post.position.set(396.4, parkBenchY(z) + 1.8, z);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.0, .22), bridgeRailMat);
+      post.position.set(396.4, parkBenchY(z) + 1.15, z);
       parkGroup.add(post);
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.8, .16), bridgeRailMat);
-      brace.position.set(397.2, parkBenchY(z) + 1.2, z);
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.4, .16), bridgeRailMat);
+      brace.position.set(397.2, parkBenchY(z) + .85, z);
       brace.rotation.z = -.52;
       parkGroup.add(brace);
     }
@@ -3551,6 +3762,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   for (let i = Math.floor(outerPumpLoop.count * .64); i <= Math.floor(outerPumpLoop.count * .80); i += 2) {
     const c = outerPumpLoop.centers[i], r = outerPumpLoop.rights[i], t = outerPumpLoop.tangents[i];
     const fx = c.x - r.x * 4.2, fz = c.z - r.z * 4.2;
+    if (basePumpLoops.some(lp => { nearestPumpPoint(lp, fx, fz); return _pumpHit.distSq < 17.6; })) continue;
     const fy = baseTrailHeight(fx, fz);
     const post = new THREE.Mesh(new THREE.BoxGeometry(.18, 1.25, .18), bridgeRailMat);
     post.position.set(fx, fy + .6, fz);
@@ -3664,31 +3876,6 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   const trunkGeo = new THREE.CylinderGeometry(.11, .21, 1, 5); trunkGeo.translate(0, .42, 0);
   const canopyGeo = new THREE.ConeGeometry(1, 1, 7); canopyGeo.translate(0, .5, 0);
-
-  function nearBypass(x: number, z: number): boolean {
-    const n = queryNearestTwoTrails(x, z);
-    if (n.dist1 > 34) return false;
-    const tr = trails[n.trail1];
-    if (tr.optFeatures.length === 0) return false;
-    const k = n.idx1;
-    const along = k * tr.ds;
-    const signedLat = (x - tr.centers[k].x) * tr.rights[k].x + (z - tr.centers[k].z) * tr.rights[k].z;
-    for (let oi = 0; oi < tr.optFeatures.length; oi++) {
-      const opt = tr.optFeatures[oi];
-      if (Math.abs(along - opt.centerS) <= opt.halfSpan + 5) {
-        const bell = bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan);
-        if (opt.hasBypass) {
-          const bLat = opt.bOffset * bell;
-          if (Math.abs(signedLat - bLat) < 9.5) return true;
-        }
-        if (opt.hardOnSide) {
-          const sLat = opt.sideOffset * bell;
-          if (Math.abs(signedLat - sLat) < 9.5) return true;
-        }
-      }
-    }
-    return false;
-  }
 
   for (let chunk = 0; chunk < 12; chunk++) {
     const trunks: Array<{ position: THREE.Vector3; scale: THREE.Vector3; angle: number }> = [];
@@ -3839,7 +4026,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     const g = new THREE.Group();
     g.position.set(x, baseTrailHeight(x, z), z);
     g.rotation.y = yaw;
-    const h = 6.8, w = 11.4;
+    const h = 6.8, w = 12.8;
     for (const side of [-1, 1]) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(.14, .22, h, 6), gateMat);
       pole.position.set(side * w / 2, h / 2, 0); g.add(pole);
@@ -3937,17 +4124,25 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   function jumpFlags(tr: BuiltTrail, frac: number, colorHex: number) {
     const idx = Math.min(tr.count, Math.floor(tr.count * frac));
-    const c = tr.centers[idx], t = tr.tangents[idx];
-    const base = new THREE.Group();
-    base.position.set(c.x, baseTrailHeight(c.x, c.z), c.z);
-    base.rotation.y = Math.atan2(-t.x, -t.z);
+    const c = tr.centers[idx], t = tr.tangents[idx], r = tr.rights[idx];
+    const yaw = Math.atan2(-t.x, -t.z);
+    const hw = tr.width * .5;
     for (const side of [-1, 1]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(.1, .15, 3.2, 5), gateMat);
-      post.position.set(side * (tr.width * .62), 1.6, 0); base.add(post);
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.9, .8), flatMaterial(colorHex));
-      flag.position.set(side * (tr.width * .52), 2.8, 0); base.add(flag);
+      for (const offset of [hw + 3.8, hw + 5.2, hw + 6.6]) {
+        const px = c.x + r.x * side * offset, pz = c.z + r.z * side * offset;
+        if (!isClearOfTrailsAndParks(px, pz, 3.5)) continue;
+        const py = baseTrailHeight(px, pz);
+        const poleGroup = new THREE.Group();
+        poleGroup.position.set(px, py, pz);
+        poleGroup.rotation.y = yaw;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(.1, .15, 3.2, 5), gateMat);
+        post.position.y = 1.6; poleGroup.add(post);
+        const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.9, .8), flatMaterial(colorHex));
+        flag.position.set(-side * .85, 2.8, 0); poleGroup.add(flag);
+        group.add(poleGroup);
+        break;
+      }
     }
-    group.add(base);
   }
   jumpFlags(mainBaseTrail, .062, 0x589b6e);
   jumpFlags(mainBaseTrail, .288, 0xd86246);
@@ -4078,12 +4273,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
   ];
 
   for (const lm of landmarks.slice(1)) {
+    const rx = Math.cos(lm.yaw), rz = -Math.sin(lm.yaw);
+    const tx = -Math.sin(lm.yaw), tz = -Math.cos(lm.yaw);
+    let px = 0, pz = 0, latChosen = 1, found = false;
+    outer: for (const along of [0, -10, 10]) {
+      for (const lat of [9.5, -9.5, 12.5, -12.5, 15.5, -15.5]) {
+        const cx = lm.x + rx * lat + tx * along;
+        const cz = lm.z + rz * lat + tz * along;
+        if (isClearOfTrailsAndParks(cx, cz, 3.5)) {
+          px = cx; pz = cz; latChosen = lat; found = true;
+          break outer;
+        }
+      }
+    }
+    if (!found) continue;
     const post = new THREE.Group();
-    post.position.set(lm.x + 6.5, baseTrailHeight(lm.x + 6.5, lm.z), lm.z);
+    post.position.set(px, baseTrailHeight(px, pz), pz);
+    post.rotation.y = lm.yaw;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(.1, .14, 3.6, 5), gateMat);
     pole.position.y = 1.8;
     const banner = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.0), flatMaterial(0xf4cb72));
-    banner.position.set(1.2, 3.0, 0);
+    banner.position.set(latChosen >= 0 ? -1.2 : 1.2, 3.0, 0);
     post.add(pole, banner);
     group.add(post);
   }

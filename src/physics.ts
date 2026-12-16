@@ -321,18 +321,25 @@ export function updatePhysics(
   const release = m.wasCrouching && !input.crouch;
   if (input.crouch && !state.airborne) m.preload = Math.min(1, m.preload + dt * 2.5);
 
-  // Natural crest / kicker launch when terrain drops faster than gravity can follow
+  // Natural crest / kicker launch when terrain drops faster than gravity can follow,
+  // plus genuine freefall off any sudden drop/ledge even at low speeds or during landing cooldown.
   const gravityDrop = m.worldY + m.groundVy * dt - .5 * 18.5 * dt * dt;
   const naturalCrestLaunch = !state.airborne && absSpeed > 9.5 && m.cooldown === 0 && (gravityDrop - ground) > .065;
+  const ledgeFreefall = !state.airborne && !naturalCrestLaunch && (m.worldY - ground > .18 || ((gravityDrop - ground) > .14 && absSpeed > 1.2));
+  const manualHop = !state.airborne && m.cooldown === 0 && (input.hop || release);
 
-  if (!state.airborne && m.cooldown === 0 && (naturalCrestLaunch || input.hop || release)) {
-    const hopBoost = ((input.hop || release) ? 4.3 + m.preload * 4.4 : .9) * tuning.hopMul;
+  if (naturalCrestLaunch || ledgeFreefall || manualHop) {
+    const hopBoost = manualHop
+      ? (4.3 + m.preload * 4.4) * tuning.hopMul
+      : naturalCrestLaunch
+        ? .9 * tuning.hopMul
+        : 0;
     state.airborne = true;
     state.airTime = 0;
-    state.vy = m.groundVy + hopBoost;
-    m.worldY = Math.max(m.worldY, ground) + .05;
-    state.y = Math.max(.05, m.worldY - ground);
-    m.cooldown = .38;
+    state.vy = (ledgeFreefall ? Math.min(m.groundVy, 0) : m.groundVy) + hopBoost;
+    m.worldY = Math.max(m.worldY, ground) + (ledgeFreefall ? 0 : .05);
+    state.y = Math.max(.02, m.worldY - ground);
+    m.cooldown = Math.max(m.cooldown, ledgeFreefall ? .22 : .38);
     m.preload = 0;
     m.pendingScore = 0;
     m.trickId = 0;
@@ -352,9 +359,9 @@ export function updatePhysics(
     m.whipVel = 0;
     m.maxWhip = 0;
     // Unload both suspension springs violently into extension on takeoff
-    m.frontVel = -5.5;
-    m.rearVel = -6.0;
-    events.push({ type: 'jump', force: Math.max(4, state.vy) });
+    m.frontVel = ledgeFreefall ? -2.2 : -5.5;
+    m.rearVel = ledgeFreefall ? -2.5 : -6.0;
+    if (!ledgeFreefall) events.push({ type: 'jump', force: Math.max(4, state.vy) });
   }
   if (!input.crouch) m.preload = Math.max(0, m.preload - dt * 5);
   m.wasCrouching = input.crouch;
