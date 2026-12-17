@@ -52,6 +52,9 @@ import {
   type LeaderboardSort,
   type RunMetricsInput,
 } from './leaderboard';
+import { MultiplayerClient } from './multiplayer';
+import { RemoteRidersManager } from './remote-riders';
+import { escapeHtml } from './analytics';
 
 const controls = new Controls(action);
 
@@ -82,9 +85,57 @@ hud = new HUD(
   () => controls.clearVirtual(),
   (param, val) => { photoState[param] = val; },
 );
+const multiplayer = new MultiplayerClient({
+  onChange: snap => {
+    hud?.renderLobby(snap);
+  },
+  onStart: ev => {
+    if (!session || analytics.isMaintenanceMode()) return;
+    if (photoMode) exitPhotoMode();
+    if (replayMode) exitReplayMode(false);
+    stopLeaderboardSubscription();
+    stopAnalyticsSubscription();
+    hud.setOverlay('none');
+    void audio.activate();
+    weatherMode = ev.weather;
+    applyWeatherAtmosphere();
+    lensWetness = 0;
+    highlightRecorder.resetRing();
+    if (ev.trailheadId === 'summit') {
+      session.reset();
+    } else {
+      session.placeAtLandmark(ev.trailheadId);
+      session.phase = 'riding';
+    }
+    presentation?.reset();
+    lobbyCountdownMode = ev.mode;
+    lobbyCountdownEndMs = performance.now() + ev.countdownMs;
+    lobbyGoBannerEndMs = lobbyCountdownEndMs + 1300;
+    lobbyRaceStartMs = ev.mode === 'RACE' && session.player.position.z > -1580 ? lobbyCountdownEndMs : 0;
+    lobbyRaceFinished = false;
+    audio.horn(true);
+    hud.notify(`<small>MULTIPLAYER ${ev.mode}</small>${ev.mode === 'RACE' ? 'HOLD AT THE GATE!' : 'GROUP DROP IN'}`);
+  },
+  onChat: msg => {
+    if (hud && hud.overlay !== 'lobby') {
+      hud.notify(`<small>RADIO · ${escapeHtml(msg.name)}</small>${escapeHtml(msg.text)}`);
+    }
+  },
+  onRaceFinish: fin => {
+    if (hud && hud.overlay !== 'lobby') {
+      const m = Math.floor(fin.finishSec / 60);
+      const s = (fin.finishSec % 60).toFixed(1).padStart(4, '0');
+      hud.notify(`<small>RACE FINISH · ${escapeHtml(fin.name)}</small>${m}:${s}`);
+      audio.bank();
+    }
+  },
+});
+
 const deviceRunId = getOrCreateDeviceRunId();
 hud.setCurrentRunId(deviceRunId);
 hud.renderAnalytics(analytics);
+hud.renderLobby(multiplayer.getSnapshot());
+multiplayer.connect();
 
 function enforceMaintenanceLock() {
   if (!analytics.isMaintenanceMode()) return;
@@ -93,9 +144,12 @@ function enforceMaintenanceLock() {
   if (photoMode) exitPhotoMode();
   if (replayMode) exitReplayMode(false);
   if (session?.phase === 'riding') session.togglePause();
-  if (hud.overlay === 'leaderboard') {
+  if (hud.overlay === 'leaderboard' || hud.overlay === 'lobby') {
     stopLeaderboardSubscription();
     hud.setOverlay('none');
+  }
+  if (multiplayer.getSnapshot().room) {
+    void multiplayer.leaveLobby();
   }
 }
 
@@ -150,6 +204,12 @@ let replayFloatIndex = 0;
 let replaySpeed = 0.35;
 let returnToPauseAfterSpecial = false;
 let recordTickParity = 0;
+let lobbyCountdownEndMs = 0;
+let lobbyGoBannerEndMs = 0;
+let lobbyCountdownMode: 'FREERIDE' | 'RACE' = 'FREERIDE';
+let lobbyRaceStartMs = 0;
+let lobbyRaceFinished = false;
+let remoteRiders: RemoteRidersManager | null = null;
 
 function hydrateDeviceBestRun(): Promise<void> {
   if (deviceRunHydrated) return Promise.resolve();
@@ -194,6 +254,7 @@ void hydrateDeviceBestRun()
   .then(() => {
     const activeName = getSavedRiderName();
     hud.syncRiderNameDisplay();
+    multiplayer.setProfile({ name: activeName, colorway: garageTuning.colorway, bike: activeBikeLabel() });
     if (session) {
       session.player.name = activeName;
     }
@@ -291,6 +352,7 @@ function applyGarageColorway() {
     playerVisual.setColorway(c.frameHex, c.jerseyHex, c.accentHex);
   }
   hud.setGarageTuning(garageTuning);
+  multiplayer.setProfile({ colorway: garageTuning.colorway });
 }
 
 function applyBikeState(bike: LoadedCustomBike | null) {
@@ -300,6 +362,7 @@ function applyBikeState(bike: LoadedCustomBike | null) {
     applyGarageColorway();
   }
   hud.setCustomBikeInfo(bike ? { fileName: bike.fileName, isDefault: bike.isDefault, ...bike.settings } : null);
+  multiplayer.setProfile({ bike: activeBikeLabel() });
 }
 
 function persistActiveBikeSettings(bike: LoadedCustomBike) {
@@ -567,6 +630,9 @@ window.addEventListener('pagehide', () => {
   if (bestSessionRun && (leaderboardSyncPending || shouldSyncRun(bestSessionRun, publishedSessionRun))) {
     void saveCurrentRun(true);
   }
+  if (multiplayer.getSnapshot().room) {
+    void multiplayer.leaveLobby();
+  }
 });
 
 async function handleBikeFile(file: File) {
@@ -698,6 +764,7 @@ function action(a: string, payload?: string) {
     return;
   }
   if (a === 'photo-mode') {
+    if (hud.overlay !== 'none') return;
     if (photoMode) exitPhotoMode();
     else enterPhotoMode();
     return;
@@ -728,6 +795,7 @@ function action(a: string, payload?: string) {
     return;
   }
   if (a === 'watch-replay') {
+    if (hud.overlay !== 'none') return;
     if (replayMode) exitReplayMode();
     else enterReplayMode();
     return;
@@ -778,14 +846,14 @@ function action(a: string, payload?: string) {
     return;
   }
   if (a === 'set-marker') {
-    if (!session || session.phase === 'title') return;
+    if (hud.overlay !== 'none' || !session || session.phase === 'title') return;
     const m = session.setMarker();
     hud.notify(`<small>DROP MARKER SAVED · PRESS B TO WARP</small>${m.label}`);
     audio.bank();
     return;
   }
   if (a === 'warp-marker') {
-    if (!session || session.phase === 'title') return;
+    if (hud.overlay !== 'none' || !session || session.phase === 'title') return;
     if (photoMode) exitPhotoMode();
     if (replayMode) exitReplayMode(false);
     if (session.warpToMarker()) {
@@ -795,6 +863,101 @@ function action(a: string, payload?: string) {
     } else {
       hud.notify('<small>NO MARKER SET</small>PRESS G TO DROP A FLAG');
     }
+    return;
+  }
+  if (a === 'open-lobby') {
+    stopLeaderboardSubscription();
+    stopAnalyticsSubscription();
+    if (photoMode) exitPhotoMode();
+    if (replayMode) exitReplayMode(false);
+    if (session?.phase === 'riding') session.togglePause();
+    hud.setOverlay('lobby');
+    hud.renderLobby(multiplayer.getSnapshot());
+    void multiplayer.refreshLobbies();
+    return;
+  }
+  if (a === 'lobby-refresh') {
+    void multiplayer.refreshLobbies();
+    return;
+  }
+  if (a === 'lobby-toggle-server') {
+    hud.toggleLobbyServerPanel();
+    return;
+  }
+  if (a === 'lobby-apply-server') {
+    multiplayer.setServerUrl(hud.getLobbyServerUrlInput());
+    return;
+  }
+  if (a === 'lobby-clear-server') {
+    multiplayer.setServerUrl('');
+    return;
+  }
+  if (a === 'lobby-create-mode' && (payload === 'FREERIDE' || payload === 'RACE')) {
+    hud.setCreateLobbyMode(payload);
+    return;
+  }
+  if (a === 'lobby-create-vis' && payload) {
+    hud.setCreateLobbyPublic(payload === 'public');
+    return;
+  }
+  if (a === 'lobby-create-max' && payload) {
+    const n = Number(payload);
+    if (Number.isFinite(n)) hud.setCreateLobbyMaxPlayers(n);
+    return;
+  }
+  if (a === 'lobby-create') {
+    void multiplayer.createLobby(hud.getCreateLobbyOptions(weatherMode));
+    return;
+  }
+  if (a === 'lobby-join-code') {
+    void multiplayer.joinLobby(hud.getJoinCodeInput());
+    return;
+  }
+  if (a === 'lobby-join-id' && payload) {
+    void multiplayer.joinLobby(payload);
+    return;
+  }
+  if (a === 'lobby-leave') {
+    lobbyCountdownEndMs = 0;
+    lobbyGoBannerEndMs = 0;
+    lobbyCountdownMode = 'FREERIDE';
+    lobbyRaceStartMs = 0;
+    lobbyRaceFinished = false;
+    void multiplayer.leaveLobby();
+    remoteRiders?.clear();
+    return;
+  }
+  if (a === 'lobby-toggle-ready') {
+    multiplayer.toggleReady();
+    return;
+  }
+  if (a === 'lobby-room-config') {
+    multiplayer.updateConfig(hud.getRoomConfigInputs());
+    return;
+  }
+  if (a === 'lobby-start') {
+    multiplayer.startSession();
+    return;
+  }
+  if (a === 'lobby-copy-code' && payload) {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(payload).then(() => {
+        hud.notify(`<small>ROOM CODE COPIED</small>${payload}`);
+      }).catch(() => {
+        hud.notify(`<small>SHARE CODE</small>${payload}`);
+      });
+    } else {
+      hud.notify(`<small>SHARE CODE</small>${payload}`);
+    }
+    return;
+  }
+  if (a === 'lobby-quick-chat' && payload) {
+    multiplayer.sendChat(payload);
+    return;
+  }
+  if (a === 'lobby-send-chat') {
+    const text = hud.consumeLobbyChatInput();
+    if (text) multiplayer.sendChat(text);
     return;
   }
   if (a === 'open-leaderboard') {
@@ -859,6 +1022,7 @@ function action(a: string, payload?: string) {
   if (a === 'rider-name-changed') {
     const updatedName = hud.commitRiderNameInput();
     if (session) session.player.name = updatedName;
+    multiplayer.setProfile({ name: updatedName });
     if (bestSessionRun) {
       bestSessionRun = { ...bestSessionRun, riderName: updatedName };
       void saveCurrentRun(true);
@@ -1081,12 +1245,13 @@ function action(a: string, payload?: string) {
     hud.notify('<small>OPEN MOUNTAIN FREERIDE</small>THE PEAK IS YOURS');
   }
   if (a === 'restart') {
-    if (photoMode) exitPhotoMode();
-    if (replayMode) exitReplayMode(false);
+    if (hud.overlay !== 'none' || photoMode || replayMode) return;
     captureBestSessionRun();
     void saveCurrentRun(true);
-    stopLeaderboardSubscription();
-    hud.setOverlay('none');
+    lobbyCountdownEndMs = 0;
+    lobbyGoBannerEndMs = 0;
+    lobbyRaceStartMs = 0;
+    lobbyRaceFinished = false;
     void audio.activate();
     lensWetness = 0;
     highlightRecorder.resetRing();
@@ -1096,12 +1261,13 @@ function action(a: string, payload?: string) {
     hud.notify('<small>SUMMIT PEAK</small>DROP IN');
   }
   if (a === 'teleport' && payload) {
-    if (photoMode) exitPhotoMode();
-    if (replayMode) exitReplayMode(false);
+    if (hud.overlay !== 'none' || photoMode || replayMode) return;
     captureBestSessionRun();
     void saveCurrentRun(true);
-    stopLeaderboardSubscription();
-    hud.setOverlay('none');
+    lobbyCountdownEndMs = 0;
+    lobbyGoBannerEndMs = 0;
+    lobbyRaceStartMs = 0;
+    lobbyRaceFinished = false;
     void audio.activate();
     lensWetness = 0;
     highlightRecorder.resetRing();
@@ -1157,6 +1323,7 @@ await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 const world = createWorld(createMaterial);
 scene.add(world.group);
 session = new FreerideSession(world);
+remoteRiders = new RemoteRidersManager(scene, world, createMaterial);
 hud.initWorldMap(world);
 hud.setCameraLabel(cameraMode);
 
@@ -1223,7 +1390,11 @@ resize();
 applyWeatherAtmosphere();
 
 function tick(dt: number) {
-  const input = { ...controls.read(), ...debugInput };
+  const nowMs = performance.now();
+  const raceLocked = lobbyCountdownMode === 'RACE' && nowMs < lobbyCountdownEndMs;
+  const input: InputState = raceLocked
+    ? { steer: 0, pedal: false, brake: true, crouch: false, hop: false, boost: false, manual: false, trick: 0 }
+    : { ...controls.read(), ...debugInput };
   const prevDist = session.distance;
   const prevScore = session.player.score;
   const physicsTuning = computePhysicsTuning(garageTuning, weatherMode);
@@ -1357,11 +1528,35 @@ function tick(dt: number) {
       const pbTag = summitMilestone.newBest ? 'NEW SUMMIT PB · ' : '';
       hud.notify(`<small>${pbTag}VALLEY FINISH · +${summitMilestone.bonusPts} PTS</small>${clock}${deltaStr}`);
       analytics.recordLandmark(`SUMMIT RUN ${clock}`.slice(0, 72));
+      if (!lobbyRaceFinished) {
+        lobbyRaceFinished = true;
+        if (lobbyRaceStartMs > 0) {
+          const gateElapsedSec = Math.max(1, (performance.now() - lobbyRaceStartMs) / 1000);
+          multiplayer.reportRaceFinish(gateElapsedSec);
+        } else {
+          multiplayer.reportRaceFinish(summitMilestone.elapsedSec);
+        }
+      }
       const best = captureBestSessionRun();
       if (best && shouldSyncRun(best, publishedSessionRun)) {
         void saveCurrentRun(true);
       }
     }
+  }
+
+  if (
+    lobbyRaceStartMs > 0 &&
+    !lobbyRaceFinished &&
+    session.phase === 'riding' &&
+    nowMs >= lobbyCountdownEndMs &&
+    session.player.position.z <= -1690
+  ) {
+    lobbyRaceFinished = true;
+    const gateElapsedSec = Math.max(1, (nowMs - lobbyRaceStartMs) / 1000);
+    multiplayer.reportRaceFinish(gateElapsedSec);
+    audio.bank();
+    const clock = `${Math.floor(gateElapsedSec / 60)}:${(gateElapsedSec % 60).toFixed(1).padStart(4, '0')}`;
+    hud.notify(`<small>LOBBY RACE FINISH</small>${clock}`);
   }
 
   if (discoveredLandmark) {
@@ -1400,6 +1595,10 @@ function render(dt: number, draw = true) {
     ? (replayPlaying ? dt * replaySpeed : 0)
     : (session.phase === 'paused' || photoMode ? 0 : dt);
   playerVisual.update(displayRider, visualDt, simTime);
+  remoteRiders?.sync(multiplayer.remoteRiders, dt, simTime, player.position);
+  if (session.phase === 'riding' || session.phase === 'paused') {
+    multiplayer.sendRiderState(player);
+  }
 
   // Update 3D drop marker flag
   if (session.marker) {
@@ -1487,6 +1686,17 @@ function render(dt: number, draw = true) {
 
   hudClock += dt;
   if (hudClock > .04 || draw) {
+    const nowMs = performance.now();
+    let countdownText = '';
+    if (lobbyCountdownEndMs > 0) {
+      if (nowMs < lobbyCountdownEndMs) {
+        countdownText = String(Math.max(1, Math.ceil((lobbyCountdownEndMs - nowMs) / 1000)));
+      } else if (nowMs < lobbyGoBannerEndMs) {
+        countdownText = lobbyCountdownMode === 'RACE' ? 'DROP IN!' : 'LET’S RIDE!';
+      } else {
+        lobbyCountdownEndMs = 0;
+      }
+    }
     hud.update({
       phase: session.phase,
       player,
@@ -1506,6 +1716,9 @@ function render(dt: number, draw = true) {
       replayMode,
       replayInfo: clipInfo,
       replayPlayback: { playing: replayPlaying, progress: replayProgress, speed: replaySpeed },
+      remoteRiders: multiplayer.remoteRiders,
+      lobbyRoom: multiplayer.getSnapshot().room,
+      lobbyCountdownText: countdownText,
     }, Math.max(hudClock, 0.016));
     hudClock = 0;
   }

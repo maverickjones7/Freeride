@@ -197,6 +197,101 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidLobbyRoom(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'hostPeerId', 'hostName', 'mode', 'trailheadId',
+          'weather', 'isPublic', 'maxPlayers', 'playerCount', 'started', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'hostPeerId', 'hostName', 'mode', 'trailheadId',
+          'weather', 'isPublic', 'maxPlayers', 'playerCount', 'started', 'createdAt', 'updatedAt'
+        ])
+        && data.code is string
+        && data.code.size() == 6
+        && data.code.matches('^[A-Z0-9]{6}$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 28
+        && data.name.matches('^[A-Za-z0-9 _\\-.!?:]+$')
+        && data.hostPeerId is string
+        && data.hostPeerId.size() >= 4
+        && data.hostPeerId.size() <= 24
+        && data.hostPeerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostName is string
+        && data.hostName.size() >= 1
+        && data.hostName.size() <= 18
+        && data.hostName.matches('^[A-Za-z0-9 _\\-.]+$')
+        && data.mode is string
+        && data.mode in ['FREERIDE', 'RACE']
+        && data.trailheadId is string
+        && data.trailheadId.size() >= 1
+        && data.trailheadId.size() <= 32
+        && data.trailheadId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.weather is string
+        && data.weather in ['DAWN', 'GOLDEN', 'RAIN', 'FOG', 'NIGHT']
+        && data.isPublic is bool
+        && data.maxPlayers is int
+        && data.maxPlayers >= 2
+        && data.maxPlayers <= 12
+        && data.playerCount is int
+        && data.playerCount >= 0
+        && data.playerCount <= data.maxPlayers
+        && data.started is bool;
+    }
+
+    function isValidLobbyMember(data) {
+      return data.keys().hasAll([
+          'peerId', 'name', 'colorway', 'bike', 'ready', 'isHost', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'peerId', 'name', 'colorway', 'bike', 'ready', 'isHost', 'joinedAt', 'updatedAt'
+        ])
+        && data.peerId is string
+        && data.peerId.size() >= 4
+        && data.peerId.size() <= 24
+        && data.peerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 18
+        && data.name.matches('^[A-Za-z0-9 _\\-.]+$')
+        && data.colorway is string
+        && data.colorway in ['SUNBREAK', 'GLACIER', 'SUMMIT', 'CARBON', 'CRIMSON']
+        && data.bike is string
+        && data.bike.size() >= 1
+        && data.bike.size() <= 26
+        && data.ready is bool
+        && data.isHost is bool;
+    }
+
+    function isValidLobbySignal(data) {
+      return data.keys().hasAll([
+          'fromPeerId', 'toPeerId', 'kind', 'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'fromPeerId', 'toPeerId', 'kind', 'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+        ])
+        && data.fromPeerId is string
+        && data.fromPeerId.size() >= 4
+        && data.fromPeerId.size() <= 24
+        && data.fromPeerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.toPeerId is string
+        && data.toPeerId.size() >= 4
+        && data.toPeerId.size() <= 24
+        && data.toPeerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.kind is string
+        && data.kind in ['offer', 'answer', 'ice']
+        && data.sdp is string
+        && data.sdp.size() <= 6000
+        && data.candidate is string
+        && data.candidate.size() <= 1024
+        && data.sdpMid is string
+        && data.sdpMid.size() <= 32
+        && data.sdpMLineIndex is int
+        && data.sdpMLineIndex >= -1
+        && data.sdpMLineIndex <= 16
+        && data.createdAt == request.time;
+    }
+
     match /leaderboard/{runId} {
       allow get: if isValidId(runId);
       allow list: if true;
@@ -258,6 +353,62 @@ service cloud.firestore {
       allow create: if isValidId(eventId) && isValidTelemetryEvent(incoming());
       allow update: if false;
       allow delete: if isOwnerAdmin() && isValidId(eventId);
+    }
+
+    match /lobbies/{lobbyId} {
+      allow get: if isValidId(lobbyId);
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(lobbyId)
+        && isValidLobbyRoom(incoming())
+        && incoming().code == lobbyId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(lobbyId)
+        && isValidLobbyRoom(incoming())
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isOwnerAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'hostPeerId', 'hostName', 'mode', 'trailheadId', 'weather', 'playerCount', 'started', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(lobbyId) && (isOwnerAdmin() || (resource != null && existing().playerCount <= 1));
+
+      match /members/{peerId} {
+        allow get: if isValidId(lobbyId) && isValidId(peerId);
+        allow list: if isValidId(lobbyId) && exists(/databases/$(database)/documents/lobbies/$(lobbyId));
+        allow create: if isValidId(lobbyId)
+          && isValidId(peerId)
+          && isValidLobbyMember(incoming())
+          && incoming().peerId == peerId
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/lobbies/$(lobbyId));
+        allow update: if isValidId(lobbyId)
+          && isValidId(peerId)
+          && isValidLobbyMember(incoming())
+          && incoming().peerId == existing().peerId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'colorway', 'bike', 'ready', 'isHost', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/lobbies/$(lobbyId));
+        allow delete: if isValidId(lobbyId) && isValidId(peerId);
+      }
+
+      match /signals/{signalId} {
+        allow get: if isValidId(lobbyId) && isValidId(signalId);
+        allow list: if isValidId(lobbyId) && exists(/databases/$(database)/documents/lobbies/$(lobbyId));
+        allow create: if isValidId(lobbyId)
+          && isValidId(signalId)
+          && isValidLobbySignal(incoming())
+          && exists(/databases/$(database)/documents/lobbies/$(lobbyId));
+        allow update: if false;
+        allow delete: if isValidId(lobbyId) && isValidId(signalId);
+      }
     }
   }
 }

@@ -25,6 +25,12 @@ import {
   type GarageTuningState,
   type SuspensionPresetId,
 } from './garage';
+import type {
+  CreateLobbyOptions,
+  LobbyMode,
+  MultiplayerSnapshot,
+  RemoteRiderSnapshot,
+} from './multiplayer';
 
 export interface HudState {
   phase: FreeridePhase;
@@ -45,9 +51,12 @@ export interface HudState {
   replayMode: boolean;
   replayInfo: { available: boolean; title: string; kind: string };
   replayPlayback: { playing: boolean; progress: number; speed: number };
+  remoteRiders?: Map<string, RemoteRiderSnapshot>;
+  lobbyRoom?: MultiplayerSnapshot['room'];
+  lobbyCountdownText?: string;
 }
 
-export type OverlayKind = 'none' | 'leaderboard' | 'analytics';
+export type OverlayKind = 'none' | 'leaderboard' | 'analytics' | 'lobby';
 
 const COMPASS_DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 function compassHeading(yaw: number): string {
@@ -137,6 +146,11 @@ export class HUD {
   private touchTrickIndex = 0;
   private photoUiHidden = false;
   private lastChallengeStatus?: DailyChallengeStatus;
+  private createLobbyMode: LobbyMode = 'FREERIDE';
+  private createLobbyPublic = true;
+  private createLobbyMaxPlayers = 8;
+  private lobbyServerPanelOpen = false;
+  private worldLandmarks: Array<{ id: string; name: string }> = [];
 
   constructor(
     action: (a: string, payload?: string) => void,
@@ -181,6 +195,7 @@ export class HUD {
         <div class="top-actions">
           <button class="sound-btn hidden" data-action="pause" id="top-map-btn" title="Open Mountain Map &amp; Garage (Esc)">MAP <b id="top-map-state">PAUSE</b><kbd>ESC</kbd></button>
           <button class="sound-btn hidden" data-action="photo-mode" id="top-photo-btn" title="Open Photo Mode (O)">PHOTO <b>CAM</b><kbd>O</kbd></button>
+          <button class="sound-btn" data-action="open-lobby" id="top-lobby-btn" title="Create or Join Multiplayer Lobbies">LOBBIES <b id="top-lobby-state">ONLINE</b></button>
           <button class="sound-btn" data-action="open-leaderboard" id="top-lb-btn" title="Open Global Leaderboard">BOARD <b id="top-lb-best">${this.topScoreCache}</b></button>
           <button class="sound-btn" data-action="open-analytics" id="top-analytics-btn" title="Owner Analytics Engine">ANALYTICS <b id="top-analytics-state">OWNER</b></button>
           <button class="sound-btn" data-action="camera" id="camera-btn" title="Switch camera view (E)">VIEW <b id="camera-state">1ST PERSON</b><kbd>E</kbd></button>
@@ -209,6 +224,7 @@ export class HUD {
           <div class="title-actions">
             <button class="ride-btn" data-action="start">DROP IN <span class="btn-ico">${ICON_NE}</span><small>ENTER</small></button>
             <div class="title-secondary-actions">
+              <button class="garage-btn title-lobby-cta" data-action="open-lobby">MULTIPLAYER LOBBIES <span id="title-lobby-sub">CREATE OR JOIN ROOM</span></button>
               <button class="garage-btn" data-action="import-bike">IMPORT BIKE <span>.GLB / .FBX / .OBJ</span></button>
               <button class="garage-btn" data-action="open-leaderboard">LEADERBOARD <span id="title-lb-sub">${this.topScoreCache > 0 ? `GLOBAL TOP ${this.topScoreCache}` : 'GLOBAL BOARD'}</span></button>
             </div>
@@ -225,7 +241,7 @@ export class HUD {
         </div>
 
         <div class="title-bottom" id="title-bottom">
-          <div><span class="tiny-square"></span> ALPINE FREERIDE <b>1ST PERSON · NO RACING</b></div>
+          <div><span class="tiny-square"></span> ALPINE FREERIDE <b>1ST PERSON · SOLO OR LOBBY</b></div>
           <div>100% PROCEDURAL <span class="seal">山</span></div>
         </div>
       </div>
@@ -236,6 +252,8 @@ export class HUD {
           <strong id="elevation">440 M</strong>
           <small id="compass-line">HEADING N · DIRT · 0 / 5 LANDMARKS</small>
         </div>
+        <div id="ride-lobby-bar" class="ride-lobby-bar hidden" data-action="open-lobby" title="Open active lobby room"></div>
+        <div id="lobby-countdown" class="lobby-countdown hidden"></div>
 
         <div class="map-panel">
           <div class="map-box">
@@ -246,6 +264,7 @@ export class HUD {
               <g id="map-marker" class="hidden" transform="translate(0,0)">
                 <polygon points="0,-54 36,0 0,54 -36,0" class="map-marker-pin"/>
               </g>
+              <g id="map-peers"></g>
               <g id="map-rider" transform="translate(0,0)">
                 <polygon points="0,-55 34,42 0,20 -34,42" class="map-arrow"/>
               </g>
@@ -373,6 +392,7 @@ export class HUD {
         <div class="trick-bag-card" id="pause-trick-bag"></div>
         <div id="pause-daily-card"></div>
         <div class="pause-board-actions">
+          <button class="garage-sub-btn accent" data-action="open-lobby">MULTIPLAYER LOBBY</button>
           <button class="garage-sub-btn accent" data-action="save-run">SAVE DEVICE BEST</button>
           <button class="garage-sub-btn" data-action="open-leaderboard">VIEW LEADERBOARD</button>
           <button class="garage-sub-btn" data-action="photo-mode">PHOTO MODE [O]</button>
@@ -486,6 +506,142 @@ export class HUD {
         ${DISCLAIMER_HTML}
       </div>
 
+      <div id="lobby-panel" class="modal modal-wide hidden">
+        <div class="modal-head-row">
+          <div>
+            <span class="eyebrow">MT. KOMOREBI · REAL-TIME MULTIPLAYER</span>
+            <h2>MOUNTAIN<br>LOBBIES.</h2>
+          </div>
+          <div class="analytics-topbar-actions">
+            <span id="lobby-transport-badge" class="lobby-transport-badge">CONNECTING…</span>
+            <button type="button" class="garage-sub-btn" data-action="lobby-toggle-server" title="Configure custom WebSocket server URL">SERVER</button>
+            <button type="button" class="garage-sub-btn" data-action="lobby-refresh">REFRESH</button>
+            <button type="button" class="garage-sub-btn" data-action="close-overlay">CLOSE ${ICON_CLOSE}</button>
+          </div>
+        </div>
+
+        <div id="lobby-server-config" class="lobby-server-config hidden">
+          <label class="lb-name-field">
+            <span>DEDICATED SERVER URL (OPTIONAL WSS://… · LEAVE BLANK FOR AUTO/P2P CLOUD)</span>
+            <input id="lobby-server-url" type="url" placeholder="wss://your-server.example.com/ws" autocomplete="off" />
+          </label>
+          <button type="button" class="garage-sub-btn accent" data-action="lobby-apply-server">CONNECT</button>
+          <button type="button" class="garage-sub-btn" data-action="lobby-clear-server">AUTO / P2P</button>
+        </div>
+
+        <div id="lobby-error-banner" class="auth-error hidden" style="margin-bottom:10px"></div>
+
+        <div id="lobby-browser-view">
+          <div class="lobby-join-bar">
+            <label class="lb-name-field">
+              <span>JOIN PRIVATE OR FRIEND LOBBY BY CODE</span>
+              <input id="lobby-join-code" type="text" maxlength="6" placeholder="E.G. K7M4P2" autocomplete="off" />
+            </label>
+            <button type="button" class="garage-sub-btn accent" data-action="lobby-join-code">JOIN CODE</button>
+          </div>
+
+          <div class="lobby-create-card">
+            <div class="garage-head">
+              <span>HOST NEW SESSION</span>
+              <b>UP TO 12 RIDERS</b>
+            </div>
+            <div class="lobby-form-grid">
+              <label class="lb-name-field">
+                <span>LOBBY NAME</span>
+                <input id="lobby-create-name" type="text" maxlength="28" placeholder="${defaultRiderName} SESSION" autocomplete="off" />
+              </label>
+              <label class="lb-name-field">
+                <span>TRAILHEAD</span>
+                <select id="lobby-create-trailhead"></select>
+              </label>
+              <label class="lb-name-field">
+                <span>WEATHER</span>
+                <select id="lobby-create-weather">
+                  <option value="DAWN">DAWN</option>
+                  <option value="GOLDEN">GOLDEN HOUR</option>
+                  <option value="RAIN">ALPINE RAIN</option>
+                  <option value="FOG">MISTY FOG</option>
+                  <option value="NIGHT">NIGHT RIDE</option>
+                </select>
+              </label>
+            </div>
+            <div class="lobby-create-options">
+              <div class="lobby-opt-group" id="lobby-create-mode-row">
+                <span>MODE</span>
+                <button type="button" class="garage-sub-btn active" data-action="lobby-create-mode" data-payload="FREERIDE">FREERIDE</button>
+                <button type="button" class="garage-sub-btn" data-action="lobby-create-mode" data-payload="RACE">DOWNHILL RACE</button>
+              </div>
+              <div class="lobby-opt-group" id="lobby-create-vis-row">
+                <span>VISIBILITY</span>
+                <button type="button" class="garage-sub-btn active" data-action="lobby-create-vis" data-payload="public">PUBLIC</button>
+                <button type="button" class="garage-sub-btn" data-action="lobby-create-vis" data-payload="private">PRIVATE CODE</button>
+              </div>
+              <div class="lobby-opt-group" id="lobby-create-max-row">
+                <span>SLOTS</span>
+                <button type="button" class="garage-sub-btn" data-action="lobby-create-max" data-payload="4">4</button>
+                <button type="button" class="garage-sub-btn active" data-action="lobby-create-max" data-payload="8">8</button>
+                <button type="button" class="garage-sub-btn" data-action="lobby-create-max" data-payload="12">12</button>
+              </div>
+              <button type="button" class="ride-btn lobby-create-btn" data-action="lobby-create">CREATE LOBBY <span class="btn-ico">${ICON_NE}</span></button>
+            </div>
+          </div>
+
+          <div class="lobby-list-head">
+            <span>OPEN PUBLIC LOBBIES</span>
+            <b id="lobby-open-count">0 ACTIVE</b>
+          </div>
+          <div id="lobby-list" class="lb-list"></div>
+        </div>
+
+        <div id="lobby-room-view" class="hidden">
+          <div id="lobby-room-summary"></div>
+          <div id="lobby-room-controls" class="lobby-room-controls hidden">
+            <label class="lb-name-field">
+              <span>MODE</span>
+              <select id="lobby-room-mode">
+                <option value="FREERIDE">FREERIDE</option>
+                <option value="RACE">DOWNHILL RACE</option>
+              </select>
+            </label>
+            <label class="lb-name-field">
+              <span>TRAILHEAD</span>
+              <select id="lobby-room-trailhead"></select>
+            </label>
+            <label class="lb-name-field">
+              <span>WEATHER</span>
+              <select id="lobby-room-weather">
+                <option value="DAWN">DAWN</option>
+                <option value="GOLDEN">GOLDEN HOUR</option>
+                <option value="RAIN">ALPINE RAIN</option>
+                <option value="FOG">MISTY FOG</option>
+                <option value="NIGHT">NIGHT RIDE</option>
+              </select>
+            </label>
+          </div>
+          <div id="lobby-roster" class="lobby-roster"></div>
+          <div id="lobby-race-standings" class="lobby-race-standings hidden"></div>
+          <div id="lobby-room-actions" class="lobby-room-actions"></div>
+          <div class="lobby-chat-card">
+            <div class="garage-head">
+              <span>LOBBY RADIO</span>
+              <b>QUICK CHAT</b>
+            </div>
+            <div id="lobby-chat-feed" class="lobby-chat-feed"></div>
+            <div class="lobby-quick-chats">
+              <button type="button" class="garage-sub-btn" data-action="lobby-quick-chat" data-payload="DROP IN!">DROP IN!</button>
+              <button type="button" class="garage-sub-btn" data-action="lobby-quick-chat" data-payload="NICE LINE!">NICE LINE!</button>
+              <button type="button" class="garage-sub-btn" data-action="lobby-quick-chat" data-payload="WAIT UP!">WAIT UP!</button>
+              <button type="button" class="garage-sub-btn" data-action="lobby-quick-chat" data-payload="RACE FROM SUMMIT?">RACE SUMMIT?</button>
+            </div>
+            <div class="lobby-chat-input-row">
+              <input id="lobby-chat-input" type="text" maxlength="80" placeholder="MESSAGE RIDERS…" autocomplete="off" />
+              <button type="button" class="garage-sub-btn accent" data-action="lobby-send-chat">SEND</button>
+            </div>
+          </div>
+        </div>
+        ${DISCLAIMER_HTML}
+      </div>
+
       <div id="maintenance-lock" class="maintenance-lock hidden" role="dialog" aria-modal="true" aria-labelledby="maint-lock-title"></div>
 
       <div id="garage-toast" class="garage-toast hidden"></div>
@@ -525,6 +681,29 @@ export class HUD {
       this.lbSearch = lbSearchInput.value.trim().toUpperCase();
       this.renderLeaderboard();
     });
+
+    const joinCodeInput = document.getElementById('lobby-join-code') as HTMLInputElement | null;
+    joinCodeInput?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        action('lobby-join-code');
+      }
+    });
+
+    const chatInput = document.getElementById('lobby-chat-input') as HTMLInputElement | null;
+    chatInput?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        action('lobby-send-chat');
+      }
+    });
+
+    const roomModeSel = document.getElementById('lobby-room-mode') as HTMLSelectElement | null;
+    const roomTrailSel = document.getElementById('lobby-room-trailhead') as HTMLSelectElement | null;
+    const roomWeatherSel = document.getElementById('lobby-room-weather') as HTMLSelectElement | null;
+    roomModeSel?.addEventListener('change', () => action('lobby-room-config'));
+    roomTrailSel?.addEventListener('change', () => action('lobby-room-config'));
+    roomWeatherSel?.addEventListener('change', () => action('lobby-room-config'));
 
     const bindSlider = (id: string, param: 'fov' | 'distance' | 'rollDeg') => {
       const slider = document.getElementById(id) as HTMLInputElement | null;
@@ -680,8 +859,233 @@ export class HUD {
     this.clearAnalyticsArmed = false;
     this.el('leaderboard-panel').classList.toggle('hidden', kind !== 'leaderboard');
     this.el('analytics-panel').classList.toggle('hidden', kind !== 'analytics');
+    this.el('lobby-panel').classList.toggle('hidden', kind !== 'lobby');
     if (kind === 'leaderboard' && this.lastChallengeStatus) {
       this.setDailyChallengeStatus(this.lastChallengeStatus);
+    }
+  }
+
+  setCreateLobbyMode(mode: LobbyMode) {
+    this.createLobbyMode = mode;
+    this.el('lobby-create-mode-row').querySelectorAll<HTMLElement>('[data-action="lobby-create-mode"]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.payload === mode);
+    });
+  }
+
+  setCreateLobbyPublic(isPublic: boolean) {
+    this.createLobbyPublic = isPublic;
+    this.el('lobby-create-vis-row').querySelectorAll<HTMLElement>('[data-action="lobby-create-vis"]').forEach(btn => {
+      btn.classList.toggle('active', (btn.dataset.payload === 'public') === isPublic);
+    });
+  }
+
+  setCreateLobbyMaxPlayers(maxPlayers: number) {
+    this.createLobbyMaxPlayers = maxPlayers;
+    this.el('lobby-create-max-row').querySelectorAll<HTMLElement>('[data-action="lobby-create-max"]').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.dataset.payload) === maxPlayers);
+    });
+  }
+
+  toggleLobbyServerPanel() {
+    this.lobbyServerPanelOpen = !this.lobbyServerPanelOpen;
+    this.el('lobby-server-config').classList.toggle('hidden', !this.lobbyServerPanelOpen);
+  }
+
+  getLobbyServerUrlInput(): string {
+    return (document.getElementById('lobby-server-url') as HTMLInputElement | null)?.value.trim() ?? '';
+  }
+
+  getJoinCodeInput(): string {
+    return (document.getElementById('lobby-join-code') as HTMLInputElement | null)?.value.trim().toUpperCase() ?? '';
+  }
+
+  getCreateLobbyOptions(defaultWeather: WeatherMode): CreateLobbyOptions {
+    const nameEl = document.getElementById('lobby-create-name') as HTMLInputElement | null;
+    const trailEl = document.getElementById('lobby-create-trailhead') as HTMLSelectElement | null;
+    const weatherEl = document.getElementById('lobby-create-weather') as HTMLSelectElement | null;
+    return {
+      name: nameEl?.value.trim() ?? '',
+      mode: this.createLobbyMode,
+      trailheadId: trailEl?.value || 'summit',
+      weather: (weatherEl?.value as WeatherMode) || defaultWeather,
+      isPublic: this.createLobbyPublic,
+      maxPlayers: this.createLobbyMaxPlayers,
+    };
+  }
+
+  getRoomConfigInputs(): { mode: LobbyMode; trailheadId: string; weather: WeatherMode } {
+    const mode = (document.getElementById('lobby-room-mode') as HTMLSelectElement | null)?.value === 'RACE' ? 'RACE' : 'FREERIDE';
+    const trailheadId = (document.getElementById('lobby-room-trailhead') as HTMLSelectElement | null)?.value || 'summit';
+    const weather = ((document.getElementById('lobby-room-weather') as HTMLSelectElement | null)?.value as WeatherMode) || 'DAWN';
+    return { mode, trailheadId, weather };
+  }
+
+  consumeLobbyChatInput(): string {
+    const el = document.getElementById('lobby-chat-input') as HTMLInputElement | null;
+    if (!el) return '';
+    const val = el.value.trim();
+    el.value = '';
+    return val;
+  }
+
+  renderLobby(snap: MultiplayerSnapshot) {
+    const badgeText = snap.room
+      ? `${snap.room.code} · ${snap.room.members.length}/${snap.room.maxPlayers}`
+      : snap.transport === 'ws'
+        ? 'WS SERVER'
+        : snap.transport === 'p2p'
+          ? 'P2P CLOUD'
+          : 'SYNC…';
+    this.el('top-lobby-state').textContent = badgeText;
+
+    const titleSub = document.getElementById('title-lobby-sub');
+    if (titleSub) {
+      titleSub.textContent = snap.room
+        ? `IN ROOM ${snap.room.code} (${snap.room.members.length}/${snap.room.maxPlayers})`
+        : snap.transport === 'ws'
+          ? `SERVER LIVE · ${snap.lobbies.length} OPEN`
+          : `P2P CLOUD · ${snap.lobbies.length} OPEN`;
+    }
+
+    const transportEl = this.el('lobby-transport-badge');
+    transportEl.textContent = snap.transport === 'ws'
+      ? 'DEDICATED SERVER · WS'
+      : snap.transport === 'p2p'
+        ? 'CLOUD P2P · WEBRTC'
+        : snap.transport === 'connecting'
+          ? 'CONNECTING…'
+          : 'OFFLINE';
+
+    const serverInput = document.getElementById('lobby-server-url') as HTMLInputElement | null;
+    if (serverInput && document.activeElement !== serverInput && serverInput.value !== snap.customServerUrl) {
+      serverInput.value = snap.customServerUrl;
+    }
+
+    const errEl = this.el('lobby-error-banner');
+    if (snap.error) {
+      errEl.textContent = snap.error;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+
+    const inRoom = Boolean(snap.room);
+    this.el('lobby-browser-view').classList.toggle('hidden', inRoom);
+    this.el('lobby-room-view').classList.toggle('hidden', !inRoom);
+
+    if (!snap.room) {
+      this.el('lobby-open-count').textContent = snap.loadingLobbies
+        ? 'SCANNING…'
+        : `${snap.lobbies.length} OPEN`;
+      const listEl = this.el('lobby-list');
+      if (snap.loadingLobbies && snap.lobbies.length === 0) {
+        listEl.innerHTML = `<div class="lb-empty"><b>SCANNING MT. KOMOREBI…</b><span>Checking open lobbies.</span></div>`;
+        return;
+      }
+      if (snap.lobbies.length === 0) {
+        listEl.innerHTML = `<div class="lb-empty"><b>NO PUBLIC LOBBIES OPEN</b><span>Create a room above and share your 6-character code, or open a public session for riders to join.</span></div>`;
+        return;
+      }
+      listEl.innerHTML = snap.lobbies.map(room => {
+        const lmName = this.worldLandmarks.find(l => l.id === room.trailheadId)?.name ?? room.trailheadId.toUpperCase();
+        const full = room.playerCount >= room.maxPlayers;
+        return `
+          <div class="lobby-list-row">
+            <div class="lobby-list-main">
+              <b>${escapeHtml(room.name)} <em>${escapeHtml(room.code)}</em></b>
+              <span>HOST ${escapeHtml(room.hostName)} · ${room.mode} · ${escapeHtml(lmName)} · ${room.weather}${room.started ? ' · IN PROGRESS' : ''}</span>
+            </div>
+            <div class="lobby-list-right">
+              <span class="lobby-slots">${room.playerCount}/${room.maxPlayers}</span>
+              <button type="button" class="garage-sub-btn accent" data-action="lobby-join-id" data-payload="${escapeHtml(room.code)}" ${full ? 'disabled' : ''}>${full ? 'FULL' : 'JOIN'}</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    const room = snap.room;
+    const isHost = room.hostPeerId === snap.myPeerId;
+    const me = room.members.find(m => m.peerId === snap.myPeerId);
+    const lmName = this.worldLandmarks.find(l => l.id === room.trailheadId)?.name ?? room.trailheadId.toUpperCase();
+
+    this.el('lobby-room-summary').innerHTML = `
+      <div class="lobby-room-banner">
+        <div>
+          <span class="auth-badge">${room.isPublic ? 'PUBLIC ROOM' : 'PRIVATE ROOM'} · ${room.mode} · ${room.weather}</span>
+          <h3>${escapeHtml(room.name)}</h3>
+          <small>TRAILHEAD: ${escapeHtml(lmName)} · ${room.members.length}/${room.maxPlayers} RIDERS${snap.transport === 'p2p' ? ` · ${snap.connectedPeers} P2P LINKS` : ''}</small>
+        </div>
+        <div class="lobby-code-box">
+          <span>ROOM CODE</span>
+          <b>${escapeHtml(room.code)}</b>
+          <button type="button" class="garage-sub-btn" data-action="lobby-copy-code" data-payload="${escapeHtml(room.code)}">COPY CODE</button>
+        </div>
+      </div>
+    `;
+
+    const controlsEl = this.el('lobby-room-controls');
+    controlsEl.classList.toggle('hidden', !isHost);
+    if (isHost) {
+      const modeSel = document.getElementById('lobby-room-mode') as HTMLSelectElement | null;
+      const trailSel = document.getElementById('lobby-room-trailhead') as HTMLSelectElement | null;
+      const weatherSel = document.getElementById('lobby-room-weather') as HTMLSelectElement | null;
+      if (modeSel && document.activeElement !== modeSel) modeSel.value = room.mode;
+      if (trailSel && document.activeElement !== trailSel) trailSel.value = room.trailheadId;
+      if (weatherSel && document.activeElement !== weatherSel) weatherSel.value = room.weather;
+    }
+
+    this.el('lobby-roster').innerHTML = room.members.map(m => {
+      const swatch = COLORWAY_PRESETS[m.colorway]?.swatchCss ?? '#e97b45';
+      const isSelf = m.peerId === snap.myPeerId;
+      const memberIsHost = m.peerId === room.hostPeerId || m.isHost;
+      return `
+        <div class="lobby-member-row ${isSelf ? 'is-self' : ''}">
+          <i class="lobby-swatch" style="background:${swatch}"></i>
+          <div class="lobby-member-info">
+            <b>${escapeHtml(m.name)}${isSelf ? '<em class="lb-self-badge">YOU</em>' : ''}${memberIsHost ? '<em class="lb-daily-badge">HOST</em>' : ''}</b>
+            <span>${escapeHtml(m.bike)} · ${m.colorway}</span>
+          </div>
+          <span class="lobby-ready-tag ${m.ready ? 'ready' : ''}">${memberIsHost ? 'HOST' : m.ready ? 'READY' : 'WAITING'}</span>
+        </div>
+      `;
+    }).join('');
+
+    const raceEl = this.el('lobby-race-standings');
+    if (room.mode === 'RACE' && snap.raceFinishes.length > 0) {
+      raceEl.classList.remove('hidden');
+      raceEl.innerHTML = `
+        <div class="garage-head"><span>VALLEY RACE FINISHES</span><b>${snap.raceFinishes.length} FINISHED</b></div>
+        ${snap.raceFinishes.map((f, idx) => `
+          <div class="lobby-finish-row">
+            <b>#${idx + 1} ${escapeHtml(f.name)}</b>
+            <span>${formatSplitClock(f.finishSec)}</span>
+          </div>
+        `).join('')}
+      `;
+    } else {
+      raceEl.classList.add('hidden');
+      raceEl.innerHTML = '';
+    }
+
+    const startLabel = room.mode === 'RACE'
+      ? (room.started ? 'RESTART RACE' : 'START RACE')
+      : (room.started ? 'RE-DROP SESSION' : 'START DROP-IN');
+    this.el('lobby-room-actions').innerHTML = `
+      ${!isHost ? `<button type="button" class="garage-sub-btn ${me?.ready ? 'active' : ''}" data-action="lobby-toggle-ready">${me?.ready ? 'READY ★' : 'READY UP'}</button>` : ''}
+      ${isHost ? `<button type="button" class="ride-btn lobby-start-btn" data-action="lobby-start">${startLabel} <span class="btn-ico">${ICON_NE}</span></button>` : `<span class="lobby-wait-note">WAITING FOR HOST TO LAUNCH…</span>`}
+      <button type="button" class="garage-sub-btn danger" data-action="lobby-leave">LEAVE LOBBY</button>
+    `;
+
+    const feedEl = this.el('lobby-chat-feed');
+    if (snap.chat.length === 0) {
+      feedEl.innerHTML = `<div class="lobby-chat-empty">Use radio buttons or type below to coordinate your line.</div>`;
+    } else {
+      feedEl.innerHTML = snap.chat.map(c =>
+        `<div class="lobby-chat-line"><b>${escapeHtml(c.name)}</b><span>${escapeHtml(c.text)}</span></div>`
+      ).join('');
+      feedEl.scrollTop = feedEl.scrollHeight;
     }
   }
 
@@ -1293,6 +1697,15 @@ export class HUD {
         <i>${ICON_NE}</i>
       </button>`
     ).join('');
+
+    this.worldLandmarks = world.landmarks.map(lm => ({ id: lm.id, name: lm.name }));
+    const optionsHtml = world.landmarks
+      .map(lm => `<option value="${escapeHtml(lm.id)}">${escapeHtml(lm.name)}</option>`)
+      .join('');
+    const createSel = document.getElementById('lobby-create-trailhead');
+    const roomSel = document.getElementById('lobby-room-trailhead');
+    if (createSel) createSel.innerHTML = optionsHtml;
+    if (roomSel) roomSel.innerHTML = optionsHtml;
   }
 
   setEffects(enabled: boolean, weather: WeatherMode) {
@@ -1470,6 +1883,38 @@ export class HUD {
     // Update rider position & yaw on mini-map (SVG +Y is world +Z, so facing -Z is up -> rotate(-yaw))
     const deg = (-p.yaw * 180) / Math.PI;
     this.el('map-rider').setAttribute('transform', `translate(${p.position.x.toFixed(1)},${p.position.z.toFixed(1)}) rotate(${deg.toFixed(1)})`);
+
+    // Update multiplayer peer dots on mini-map
+    const peersGroup = this.el('map-peers');
+    if (s.remoteRiders && s.remoteRiders.size > 0) {
+      const now = performance.now();
+      let dots = '';
+      for (const r of s.remoteRiders.values()) {
+        if (now - r.lastSeenMs > 7500) continue;
+        const fill = COLORWAY_PRESETS[r.colorway]?.swatchCss ?? '#3be8b0';
+        dots += `<circle cx="${r.x.toFixed(1)}" cy="${r.z.toFixed(1)}" r="34" class="map-peer" style="fill:${fill}"/>`;
+      }
+      peersGroup.innerHTML = dots;
+    } else if (peersGroup.childElementCount > 0) {
+      peersGroup.innerHTML = '';
+    }
+
+    // In-ride lobby status bar & synchronized race countdown
+    const lobbyBar = this.el('ride-lobby-bar');
+    if (s.lobbyRoom) {
+      lobbyBar.classList.remove('hidden');
+      lobbyBar.textContent = `LOBBY ${s.lobbyRoom.code} · ${s.lobbyRoom.members.length}/${s.lobbyRoom.maxPlayers} · ${s.lobbyRoom.mode}`;
+    } else {
+      lobbyBar.classList.add('hidden');
+    }
+
+    const countdownEl = this.el('lobby-countdown');
+    if (s.lobbyCountdownText) {
+      countdownEl.classList.remove('hidden');
+      countdownEl.textContent = s.lobbyCountdownText;
+    } else {
+      countdownEl.classList.add('hidden');
+    }
 
     // Highlight discovered landmarks on map
     for (const lm of s.world.landmarks) {
