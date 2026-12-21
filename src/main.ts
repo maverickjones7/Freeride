@@ -1498,9 +1498,13 @@ function tick(dt: number) {
   }
 
   for (const callout of parkCallouts) {
-    hud.notify(`<small>${callout.kind.toUpperCase()} CLEAR · +${callout.points}</small>${callout.name}`);
+    const kindLabel = callout.kind === 'sharkfin' ? 'SHARK-FIN'
+      : callout.kind === 'skybridge' ? 'SKY-BRIDGE'
+        : callout.kind === 'whaletail' ? 'WHALE-TAIL'
+          : callout.kind.toUpperCase();
+    hud.notify(`<small>${kindLabel} CLEAR · +${callout.points}</small>${callout.name}`);
     audio.bank();
-    if (callout.kind === 'gap') {
+    if (callout.kind === 'gap' || callout.kind === 'sharkfin' || callout.kind === 'drop' || callout.kind === 'whaletail') {
       highlightRecorder.scheduleCapture('AIR', callout.name, 34);
     }
   }

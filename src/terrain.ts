@@ -777,6 +777,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
       h += tabletop(s, len * .068, 10, 6, 11, 2.3);
       // Rock slab approach & roll around s = 0.135 * len
       h += tabletop(s, len * .135, 9, 8, 12, 1.8);
+      // Signature Timber Whale-Tail Booter at frac 0.158
+      h += whaleTail(s, len * .158, 13, 14, 2.7);
       // Mid-Mountain 4-Pack Rhythm Rollers at frac 0.470
       h += rollerPack(s, len * .470, 4, 18, 1.9);
       // Lower Canyon Twin Step-Up Tabletops at frac 0.79 & 0.825
@@ -1503,12 +1505,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
     const lipLen = opts?.lipLen ?? 14;
     const gapLen = opts?.gapLen ?? 20;
     const landLen = opts?.landLen ?? 13;
+    const effectiveOffset = Math.min(offsetMag, hardOnSide ? 13.5 : (kind === 'gap' ? 16.0 : 14.2));
     const defaultCoreHalf = kind === 'gap'
       ? Math.ceil(gapLen * .5 + Math.max(lipLen, landLen) + 2)
       : kind === 'drop' ? 20 : kind === 'skybridge' ? 20 : kind === 'sharkfin' ? 14 : 13;
     const coreHalf = opts?.coreHalf ?? defaultCoreHalf;
-    const turnLen = kind === 'gap' ? 21 : 18;
-    const halfSpan = opts?.halfSpan ?? (coreHalf + turnLen);
+    const baseTurnLen = opts?.halfSpan ? Math.max(18, opts.halfSpan - coreHalf) : (kind === 'gap' ? 24 : 20);
+    // Long sweeping transition (<= ~28 deg peak angle instead of 60+ deg snap turn)
+    const turnLen = Math.max(baseTurnLen, Math.round(effectiveOffset * 2.9));
+    const halfSpan = coreHalf + turnLen;
     const defaultAHalfW = kind === 'gap' ? 4.0 : kind === 'sharkfin' ? 3.2 : kind === 'rocksteps' ? 2.8 : kind === 'drop' ? 2.6 : kind === 'skybridge' ? 2.2 : 1.5;
     const defaultH = kind === 'gap' ? 3.4 : kind === 'sharkfin' ? 3.0 : kind === 'skybridge' ? 2.4 : kind === 'drop' ? 2.4 : kind === 'rocksteps' ? .95 : kind === 'logride' ? .90 : .55;
     const hasBypass = hardOnSide ? false : (opts?.hasBypass ?? true);
@@ -1521,9 +1526,9 @@ export function createWorld(materialFactory: MaterialFactory): World {
       coreHalf,
       halfSpan,
       bSide,
-      bOffset: hasBypass ? bSide * offsetMag : 0,
+      bOffset: hasBypass ? bSide * effectiveOffset : 0,
       hardOnSide,
-      sideOffset: hardOnSide ? bSide * offsetMag : 0,
+      sideOffset: hardOnSide ? bSide * effectiveOffset : 0,
       hasBypass,
       aHalfW: opts?.aHalfW ?? defaultAHalfW,
       height: opts?.height ?? defaultH,
@@ -1543,11 +1548,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
   }
 
   // ==================== HARD TRAILS: BLACK & PRO (Main-line Gaps & Tech Features) ====================
-  // Trail 0: SUNBREAK RIDGE (BLACK) — Skinny, Upper Canyon Gap, Drop, Main Canyon Gap
-  addOpt(mainBaseTrail, 'skinny', .19, -1, 16.5);
-  addOpt(mainBaseTrail, 'gap', .295, 1, 21.5, { aHalfW: 3.8, height: 3.4, lipLen: 14, gapLen: 18, landLen: 12 });
-  addOpt(mainBaseTrail, 'drop', .54, 1, 19.5, { height: 2.6 });
-  addOpt(mainBaseTrail, 'gap', .69, -1, 23.0, { aHalfW: 4.0, height: 3.8, lipLen: 16, gapLen: 22, landLen: 14 });
+  // Trail 0: SUNBREAK RIDGE (BLACK) — Whale-Tail, Skinny, Canyon Gap, Shark-Fin, Drop, Main Canyon Gap, Sky-Bridge
+  addOpt(mainBaseTrail, 'skinny', .19, -1, 14.0);
+  addOpt(mainBaseTrail, 'gap', .295, 1, 16.0, { aHalfW: 3.8, height: 3.4, lipLen: 14, gapLen: 18, landLen: 12 });
+  addOpt(mainBaseTrail, 'sharkfin', .378, -1, 14.0, { height: 3.1 });
+  addOpt(mainBaseTrail, 'drop', .54, 1, 14.2, { height: 2.6 });
+  addOpt(mainBaseTrail, 'gap', .69, -1, 16.0, { aHalfW: 4.0, height: 3.8, lipLen: 16, gapLen: 22, landLen: 14 });
+  addOpt(mainBaseTrail, 'skybridge', .908, -1, 14.2, { coreHalf: 21, height: 2.8 });
 
   // Trail 2: KOMOREBI JUMP LINE (BLACK) — Dual Canyon Gaps, Shark-Fin, Drop
   addOpt(eastTrail, 'gap', .41, -1, 22.0, { height: 3.5, lipLen: 14, gapLen: 20, landLen: 13 });
@@ -1710,6 +1717,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
   addSideHard(upperEastCrossTrail, 'drop', .78, -1, 16.5, { coreHalf: 14, halfSpan: 28, height: 1.9 });
   addSideHard(southWestReturnTrail, 'logride', .68, 1, 16.0, { coreHalf: 11, halfSpan: 24, height: .85 });
   addSideHard(southEastReturnTrail, 'seesaw', .78, -1, 16.0, { coreHalf: 10, halfSpan: 24 });
+
+  // Prevent neighboring optional feature transitions on the same trail from colliding while preserving max sweeping flow
+  for (const tr of trails) {
+    if (tr.optFeatures.length < 2) continue;
+    const sorted = [...tr.optFeatures].sort((a, b) => a.centerS - b.centerS);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i], b = sorted[i + 1];
+      const minGap = 10;
+      const available = (b.centerS - a.centerS) - minGap;
+      if (a.halfSpan + b.halfSpan > available) {
+        const minA = a.coreHalf + 14;
+        const minB = b.coreHalf + 14;
+        const surplus = Math.max(0, available - minA - minB);
+        const wantA = Math.max(1, a.halfSpan - minA);
+        const wantB = Math.max(1, b.halfSpan - minB);
+        const shareA = surplus * (wantA / (wantA + wantB));
+        a.halfSpan = Math.min(a.halfSpan, Math.max(a.coreHalf + 10, minA + shareA));
+        b.halfSpan = Math.min(b.halfSpan, Math.max(b.coreHalf + 10, minB + (surplus - shareA)));
+      }
+    }
+  }
 
   // 17 Bridges, Wallrides, Wooden Drops, Rock Slabs & Armored Rock Gardens
   const bridgeZ = -1740;
@@ -1972,21 +2000,22 @@ export function createWorld(materialFactory: MaterialFactory): World {
     for (let oi = 0; oi < tr.optFeatures.length; oi++) {
       const opt = tr.optFeatures[oi];
       const dS = Math.abs(along - opt.centerS);
-      if (dS <= opt.halfSpan + 8) {
+      if (dS <= opt.halfSpan + 10) {
         const bell = bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan);
-        const sep = smooth(.14, .48, bell);
+        const sep = smooth(.02, .30, bell);
+        const throatPad = (1 - sep) * 1.4;
         if (opt.hasBypass && sep > 0) {
           const bLat = opt.bOffset * bell;
-          const bDist = Math.abs(signedLat - bLat) - 3.6;
-          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 5.5, bDist)));
-          const adjDist = bDist + (1 - sep) * 32;
+          const bDist = Math.abs(signedLat - bLat) - (3.6 + throatPad);
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 6.2, bDist)));
+          const adjDist = bDist + (1 - sep) * 28;
           if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
         const spurLat = opt.hardOnSide ? opt.sideOffset * bell : 0;
         if (opt.hardOnSide && sep > 0) {
-          const sDist = Math.abs(signedLat - spurLat) - 3.6;
-          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 5.5, sDist)));
-          const adjDist = sDist + (1 - sep) * 32;
+          const sDist = Math.abs(signedLat - spurLat) - (3.6 + throatPad);
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 6.2, sDist)));
+          const adjDist = sDist + (1 - sep) * 28;
           if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
         const dHardLat = signedLat - spurLat;
@@ -2033,8 +2062,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const bermSide = -Math.sign(turn);
       for (let oi = 0; oi < tr.optFeatures.length; oi++) {
         const opt = tr.optFeatures[oi];
-        if ((opt.hasBypass || opt.hardOnSide) && opt.bSide === bermSide && Math.abs(along - opt.centerS) <= opt.halfSpan + 8) {
-          bermBypassFade *= 1 - smooth(.03, .25, bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan + 6)) * .96;
+        if ((opt.hasBypass || opt.hardOnSide) && opt.bSide === bermSide && Math.abs(along - opt.centerS) <= opt.halfSpan + 10) {
+          bermBypassFade *= 1 - smooth(.01, .28, bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan + 8)) * .98;
         }
       }
       const latOut = bermSide * signedLat;
@@ -2057,9 +2086,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
     return _evalOut;
   }
 
+  // Terraced hillside alcoves for hidden Easter eggs (populated after trail-clear search)
+  const eggPads: Array<{ x: number; z: number; y: number; innerR: number; outerR: number }> = [];
+
   function baseTrailHeight(x: number, z: number): number {
     const raw = rawHeight(x, z);
     let trailY = raw;
+    let minEdgeDistForEgg = Infinity;
     const nCount = queryNearestTrails(x, z);
     if (nCount > 0 && _nearDist[0] <= 52) {
       let wSum = 0, weightedY = 0;
@@ -2091,6 +2124,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
         invWeightedY += yM * inv;
       }
 
+      minEdgeDistForEgg = effEdgeDist;
       const targetY = wSum > 1e-4 ? weightedY / wSum : weightedY / Math.max(1e-4, invSum) + 0 * invWeightedY;
       const finalTargetY = wSum > 1e-4 ? targetY : invWeightedY / invSum;
       const shoulderBlend = smooth(2.5, 34, effEdgeDist);
@@ -2111,6 +2145,21 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (baseMask > 0) {
         const campH = baseCampSurfaceHeight(x, z);
         trailY = baseMask >= .999 ? campH : THREE.MathUtils.lerp(trailY, campH, baseMask);
+      }
+    }
+    if (eggPads.length > 0 && parkDist > 120) {
+      const trailProtect = smooth(2.0, 6.2, minEdgeDistForEgg);
+      if (trailProtect > 0) {
+        for (let ei = 0; ei < eggPads.length; ei++) {
+          const pad = eggPads[ei];
+          const dx = x - pad.x, dz = z - pad.z;
+          if (Math.abs(dx) > pad.outerR || Math.abs(dz) > pad.outerR) continue;
+          const dist = Math.hypot(dx, dz);
+          if (dist < pad.outerR) {
+            const blend = (1 - smooth(pad.innerR, pad.outerR, dist)) * trailProtect;
+            trailY = THREE.MathUtils.lerp(trailY, pad.y, blend);
+          }
+        }
       }
     }
     return riverAndBridgeHeight(x, z, trailY);
@@ -2319,6 +2368,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
           if (opt.kind === 'skinny' && Math.abs(alongHit - opt.centerS) < 8.5 && absLat < 1.35) return 'wood';
           if (opt.kind === 'logride' && Math.abs(alongHit - opt.centerS) <= 11.5 && absLat <= 1.05) return 'wood';
           if (opt.kind === 'skybridge' && Math.abs(alongHit - opt.centerS) <= 20.5 && absLat <= 1.75) return 'wood';
+          if (opt.kind === 'sharkfin' && alongHit <= opt.centerS + .4 && alongHit >= opt.centerS - 10.8 && absLat < 2.2) return 'wood';
           if (opt.kind === 'rocksteps' && Math.abs(alongHit - opt.centerS) <= 11.5 && absLat <= 2.8) return 'rock';
           if (opt.kind === 'gap') {
             const lipS = opt.centerS - opt.gapLen * .5;
@@ -2346,12 +2396,14 @@ export function createWorld(materialFactory: MaterialFactory): World {
         if (opt.kind === 'skinny' && Math.abs(along - opt.centerS) < 8.5 && absLat < 1.35) return 'wood';
         if (opt.kind === 'logride' && Math.abs(along - opt.centerS) <= 11.5 && absLat <= 1.05) return 'wood';
         if (opt.kind === 'skybridge' && Math.abs(along - opt.centerS) <= 20.5 && absLat <= 1.75) return 'wood';
+        if (opt.kind === 'sharkfin' && along <= opt.centerS + .4 && along >= opt.centerS - 10.8 && Math.abs(signedLat - (-opt.bSide * 1.85)) < 2.2) return 'wood';
         if (opt.kind === 'rocksteps' && Math.abs(along - opt.centerS) <= 11.5 && absLat <= 2.8) return 'rock';
         if (opt.kind === 'gap') {
           const lipS = opt.centerS - opt.gapLen * .5;
           if (along <= lipS && along >= lipS - 7.5 && absLat < 2.9) return 'wood';
         }
       }
+      if (tr === mainBaseTrail && Math.abs(along - tr.length * .158) < 8.5) return 'wood';
       if (tr === westTrail && Math.abs(along - tr.length * .415) < 8.5) return 'wood';
       if (tr === eastTrail && Math.abs(along - tr.length * .13) < 8.5) return 'wood';
       if (tr === crossTrail && Math.abs(along - tr.length * .86) < 9.0 && Math.abs(signedLat) < 2.0) return 'wood';
@@ -2471,9 +2523,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
         const rx = THREE.MathUtils.lerp(tr.rights[i0].x, tr.rights[i0 + 1].x, u);
         const rz = THREE.MathUtils.lerp(tr.rights[i0].z, tr.rights[i0 + 1].z, u);
         const bell = bLineBell(s, opt.centerS, opt.coreHalf, opt.halfSpan);
+        const throatR = bell < .42 ? 3.55 : 3.0;
         if (opt.hasBypass) {
           const lat = opt.bOffset * bell;
-          stampMaskCircle(cx + rx * lat, cz + rz * lat, 3.0);
+          stampMaskCircle(cx + rx * lat, cz + rz * lat, throatR);
         }
         if (opt.hardOnSide) {
           let skipSpurMask = false;
@@ -2485,7 +2538,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
           }
           if (!skipSpurMask) {
             const lat = opt.sideOffset * bell;
-            stampMaskCircle(cx + rx * lat, cz + rz * lat, 2.8);
+            stampMaskCircle(cx + rx * lat, cz + rz * lat, bell < .42 ? 3.45 : 2.8);
           }
         }
       }
@@ -2870,32 +2923,76 @@ export function createWorld(materialFactory: MaterialFactory): World {
     { id: 'egg_golden_bike', name: 'GOLDEN BIKE SHRINE', tr: shadowTrail, frac: .42, side: -1, dist: 14.5 },
     { id: 'egg_ramen_cart', name: 'SUMMIT TEA & RAMEN CART', tr: sunriseTrail, frac: .52, side: 1, dist: 15.0 },
     { id: 'egg_ufo', name: 'CRASHED SAUCER CLEARING', tr: westCanyonTrail, frac: .38, side: -1, dist: 15.5 },
-    { id: 'egg_builder_stash', name: 'TRAIL BUILDER STASH', tr: eastBluffTrail, frac: .48, side: 1, dist: 14.5 },
-    { id: 'egg_yeti_camp', name: 'SASQUATCH BASECAMP', tr: nwGlacierTrail, frac: .61, side: -1, dist: 15.0 },
+    { id: 'egg_builder_stash', name: 'TRAIL BUILDER STASH', tr: eastBluffTrail, frac: .48, side: 1, dist: 16.5 },
+    { id: 'egg_yeti_camp', name: 'SASQUATCH BASECAMP', tr: nwGlacierTrail, frac: .56, side: -1, dist: 19.0 },
     { id: 'egg_spirit_bell', name: 'SPIRIT BELL OVERHANG', tr: neBluffTrail, frac: .41, side: 1, dist: 15.0 },
     { id: 'egg_giant_duck', name: 'GOLDEN DUCKY SPRING', tr: eastTrail, frac: .57, side: -1, dist: 15.0 },
     { id: 'egg_boombox_deck', name: 'GLACIER LO-FI DECK', tr: glacierWestTrail, frac: .64, side: 1, dist: 15.0 },
   ];
   const eggPlacements: EggPlacement[] = [];
   const easterEggs: EasterEgg[] = [];
+  const eggPatchOffsets = [-4.2, 0, 4.2];
   for (const spec of eggSpecs) {
-    const idx = THREE.MathUtils.clamp(Math.floor(spec.tr.count * spec.frac), 4, spec.tr.count - 4);
-    const c = spec.tr.centers[idx], t = spec.tr.tangents[idx], r = spec.tr.rights[idx];
-    const yaw = Math.atan2(-t.x, -t.z);
-    let px = c.x + r.x * spec.side * spec.dist;
-    let pz = c.z + r.z * spec.side * spec.dist;
+    let bestScore = Infinity;
+    let px = 0, pz = 0, yaw = 0, padY = 0;
     let sideChosen: 1 | -1 = spec.side;
-    outerEgg: for (const sTry of [spec.side, -spec.side as 1 | -1]) {
-      for (const dTry of [spec.dist, spec.dist + 3.0, spec.dist + 6.0, Math.max(11.5, spec.dist - 2.0)]) {
-        const cx = c.x + r.x * sTry * dTry;
-        const cz = c.z + r.z * sTry * dTry;
-        if (isClearOfTrailsAndParks(cx, cz, 4.2)) {
-          px = cx; pz = cz; sideChosen = sTry;
-          break outerEgg;
+    let distChosen = spec.dist;
+    let fracChosen = spec.frac;
+    let found = false;
+
+    for (const fOff of [0, .02, -.02, .04, -.04, .06, -.06]) {
+      const fTry = THREE.MathUtils.clamp(spec.frac + fOff, .12, .88);
+      const idx = THREE.MathUtils.clamp(Math.floor(spec.tr.count * fTry), 4, spec.tr.count - 4);
+      const c = spec.tr.centers[idx], t = spec.tr.tangents[idx], r = spec.tr.rights[idx];
+      const yTrail = c.y;
+      const candYaw = Math.atan2(-t.x, -t.z);
+      for (const sTry of [spec.side, -spec.side as 1 | -1]) {
+        for (const dTry of [spec.dist, Math.max(12.2, spec.dist - 2.2), spec.dist + 2.5, spec.dist + 5.0]) {
+          const cx = c.x + r.x * sTry * dTry;
+          const cz = c.z + r.z * sTry * dTry;
+          if (!isClearOfTrailsAndParks(cx, cz, 5.2)) continue;
+          if (Math.hypot(cx - PARK_X, cz - PARK_Z) < 130) continue;
+          if (Math.abs(cz - bridgeZ) < 38) continue;
+          let lo = Infinity, hi = -Infinity;
+          for (const ox of eggPatchOffsets) {
+            for (const oz of eggPatchOffsets) {
+              const hy = baseTrailHeight(cx + ox, cz + oz);
+              if (hy < lo) lo = hy;
+              if (hy > hi) hi = hy;
+            }
+          }
+          const cy = baseTrailHeight(cx, cz);
+          const span = hi - lo;
+          const elevDiff = Math.abs(cy - yTrail);
+          const score = span + elevDiff * 0.48 + Math.abs(fOff) * 45 + (dTry - 12.2) * 0.14;
+          if (score < bestScore) {
+            bestScore = score;
+            px = cx; pz = cz; yaw = candYaw; sideChosen = sTry; distChosen = dTry; fracChosen = fTry;
+            const avgCross = (
+              cy
+              + baseTrailHeight(cx + 2.4, cz)
+              + baseTrailHeight(cx - 2.4, cz)
+              + baseTrailHeight(cx, cz + 2.4)
+              + baseTrailHeight(cx, cz - 2.4)
+            ) / 5;
+            // Slightly tuck alcove height toward trail elevation so eggs feel nestled into the hillside
+            padY = THREE.MathUtils.lerp(avgCross, yTrail, 0.22);
+            found = true;
+          }
         }
       }
     }
-    eggPlacements.push({ ...spec, x: px, z: pz, yaw, sideChosen });
+    if (!found) {
+      const idx = THREE.MathUtils.clamp(Math.floor(spec.tr.count * spec.frac), 4, spec.tr.count - 4);
+      const c = spec.tr.centers[idx], t = spec.tr.tangents[idx], r = spec.tr.rights[idx];
+      px = c.x + r.x * spec.side * spec.dist;
+      pz = c.z + r.z * spec.side * spec.dist;
+      yaw = Math.atan2(-t.x, -t.z);
+      padY = baseTrailHeight(px, pz);
+    }
+    const innerR = (spec.id === 'egg_ufo' || spec.id === 'egg_giant_duck') ? 5.8 : 5.2;
+    eggPads.push({ x: px, z: pz, y: padY, innerR, outerR: 15.0 });
+    eggPlacements.push({ ...spec, frac: fracChosen, dist: distChosen, x: px, z: pz, yaw, sideChosen });
     easterEggs.push({ id: spec.id, name: spec.name, x: px, z: pz, radius: 22 });
   }
   function nearEasterEgg(px: number, pz: number, clearRadius = 10.5): boolean {
@@ -2949,7 +3046,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
     group.add(wallGroup);
   }
 
-  // Blueprint #5: Wooden Drops (Elevated platform, 4 framing posts, knee braces, flat launch lip)
+  const featureGoldMat = flatMaterial(0xf4cb72);
+  const featureOrangeMat = flatMaterial(0xe97843);
+
+  // Blueprint #5: Wooden Drops (Elevated platform, 4 framing posts, knee braces, bold gold launch lip)
   function addWoodenDrop(opt: OptionalFeature) {
     const tr = opt.trail;
     const idx = Math.floor(tr.count * opt.frac);
@@ -2961,34 +3061,44 @@ export function createWorld(materialFactory: MaterialFactory): World {
     dropGroup.position.set(cx, lipY, cz);
     dropGroup.rotation.y = yaw;
     dropGroup.name = 'Blueprint wooden drop';
-    // Plank deck (4.6m wide, 5.6m long leading cleanly onto cantilevered launch lip above worn surface)
-    for (let z = -2.6; z <= 2.4; z += .75) {
+    // Plank deck (4.8m wide, smooth rear entry taper onto bold cantilevered launch lip)
+    for (let z = -2.6; z <= 3.1; z += .75) {
       const px = cx - t.x * z, pz = cz - t.z * z;
       const py = z < 0 ? lipY : baseTrailHeight(px, pz);
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(4.6, .18, .64), bridgeWood);
-      plank.position.set(0, (py - lipY) + .15, z);
+      const entrySink = z > 2.2 ? (z - 2.2) * .16 : 0;
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(4.8, .18, .66), bridgeWood);
+      plank.position.set(0, (py - lipY) + .12 - entrySink, z);
       dropGroup.add(plank);
     }
+    // Bold high-visibility gold/orange coping lip & side edge rails so drop reads from 60m+ away
+    const lipCoping = new THREE.Mesh(new THREE.BoxGeometry(4.95, .24, .34), featureGoldMat);
+    lipCoping.position.set(0, .14, -2.72);
+    dropGroup.add(lipCoping);
+    for (const sx of [-2.35, 2.35]) {
+      const edgeTrim = new THREE.Mesh(new THREE.BoxGeometry(.20, .20, 5.8), featureOrangeMat);
+      edgeTrim.position.set(sx, .18, .1);
+      dropGroup.add(edgeTrim);
+    }
     // 2 longitudinal stringers + 4 framing posts + diagonal knee braces (always kept cleanly below deck)
-    for (const sx of [-1.9, 1.9]) {
-      const stringer = new THREE.Mesh(new THREE.BoxGeometry(.24, .28, 5.0), bridgeRailMat);
-      stringer.position.set(sx, -.12, -.1);
+    for (const sx of [-1.95, 1.95]) {
+      const stringer = new THREE.Mesh(new THREE.BoxGeometry(.26, .34, 5.4), bridgeRailMat);
+      stringer.position.set(sx, -.14, -.05);
       dropGroup.add(stringer);
-      for (const sz of [-.35, 1.85]) {
+      for (const sz of [-.35, 1.95]) {
         const px = cx + r.x * sx - t.x * sz, pz = cz + r.z * sx - t.z * sz;
         const deckLocalY = sz < 0 ? 0 : (baseTrailHeight(px, pz) - lipY);
         const topLocalY = Math.min(-.18, deckLocalY - .14);
-        const post = new THREE.Mesh(new THREE.BoxGeometry(.26, 4.0, .26), bridgeRailMat);
-        post.position.set(sx, topLocalY - 2.0, sz);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(.28, 4.4, .28), bridgeRailMat);
+        post.position.set(sx, topLocalY - 2.2, sz);
         dropGroup.add(post);
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.0, .16), bridgeRailMat);
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(.18, 2.2, .18), bridgeRailMat);
         brace.position.set(sx, topLocalY - 1.15, sz - .55);
         brace.rotation.x = .55;
         dropGroup.add(brace);
       }
     }
     // Cross-brace between front posts (under cantilevered lip)
-    const xBrace = new THREE.Mesh(new THREE.BoxGeometry(4.2, .18, .18), bridgeRailMat);
+    const xBrace = new THREE.Mesh(new THREE.BoxGeometry(4.3, .20, .20), bridgeRailMat);
     xBrace.position.set(0, -1.65, -.35);
     xBrace.rotation.z = .35;
     dropGroup.add(xBrace);
@@ -3162,7 +3272,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     sky.name = 'North-Shore Sky-Bridge';
     const step = .95;
     let bentCount = 0;
-    for (let ds = -20.2; ds <= 20.2; ds += step) {
+    for (let ds = -20.5; ds <= 20.5; ds += step) {
       const s = opt.centerS + ds;
       const f = THREE.MathUtils.clamp(s / tr.ds, 0, tr.count - 1);
       const i0 = Math.floor(f), u = f - i0;
@@ -3172,38 +3282,45 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const bell = opt.hardOnSide ? bLineBell(s, opt.centerS, opt.coreHalf, opt.halfSpan) : 1;
       c.addScaledVector(r, opt.sideOffset * bell);
       const yaw = Math.atan2(-t.x, -t.z);
-      const deckY = c.y + skyBridgeDeckProfile(s, opt.centerS, opt.height);
+      const endFade = Math.abs(ds) > 17.5 ? (Math.abs(ds) - 17.5) / 3.0 * .14 : 0;
+      const deckY = c.y + skyBridgeDeckProfile(s, opt.centerS, opt.height) - endFade;
       const sNext = Math.min(tr.length, s + step);
       const fN = THREE.MathUtils.clamp(sNext / tr.ds, 0, tr.count - 1);
       const iN = Math.floor(fN);
-      const deckYNext = THREE.MathUtils.lerp(tr.centers[iN].y, tr.centers[iN + 1].y, fN - iN) + skyBridgeDeckProfile(sNext, opt.centerS, opt.height);
+      const endFadeN = Math.abs(ds + step) > 17.5 ? (Math.abs(ds + step) - 17.5) / 3.0 * .14 : 0;
+      const deckYNext = THREE.MathUtils.lerp(tr.centers[iN].y, tr.centers[iN + 1].y, fN - iN) + skyBridgeDeckProfile(sNext, opt.centerS, opt.height) - endFadeN;
       const pitch = Math.atan2(deckYNext - deckY, step);
 
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.25, .18, step * .82), bridgeWood);
+      const isThreshold = Math.abs(ds) > 18.8 || Math.abs(ds) < .5;
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.45, .18, step * .84), isThreshold ? featureGoldMat : bridgeWood);
       plank.position.set(c.x, deckY + .02, c.z);
       plank.rotation.set(pitch, yaw, 0, 'YXZ');
       sky.add(plank);
 
-      for (const side of [-1.52, 1.52]) {
-        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.18, .22, step * .96), bridgeRailMat);
-        kerb.position.set(c.x + r.x * side, deckY + .18, c.z + r.z * side);
+      for (const side of [-1.62, 1.62]) {
+        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .26, step * .96), bentCount % 2 === 0 ? bridgeRailMat : featureOrangeMat);
+        kerb.position.set(c.x + r.x * side, deckY + .20, c.z + r.z * side);
         kerb.rotation.set(pitch, yaw, 0, 'YXZ');
         sky.add(kerb);
       }
 
       bentCount++;
-      if (bentCount % 4 === 0 && Math.abs(ds) < 16.5) {
+      if (bentCount % 4 === 0 && Math.abs(ds) < 17.5) {
         const groundY = baseTrailHeight(c.x, c.z);
-        const dropH = Math.max(1.2, deckY - groundY + .6);
-        for (const side of [-1.25, 1.25]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(.24, dropH, .24), bridgeRailMat);
-          post.position.set(c.x + r.x * side, deckY - dropH * .5 - .12, c.z + r.z * side);
+        const dropH = Math.max(1.6, deckY - groundY + 1.0);
+        for (const side of [-1.35, 1.35]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(.28, dropH, .28), bridgeRailMat);
+          post.position.set(c.x + r.x * side, deckY - dropH * .5 - .10, c.z + r.z * side);
           sky.add(post);
         }
-        const xBrace = new THREE.Mesh(new THREE.BoxGeometry(2.6, .16, .16), bridgeRailMat);
+        const xBrace = new THREE.Mesh(new THREE.BoxGeometry(2.85, .18, .18), bridgeRailMat);
         xBrace.position.set(c.x, deckY - Math.min(2.2, dropH * .45) - .10, c.z);
         xBrace.rotation.set(0, yaw, .44, 'YXZ');
         sky.add(xBrace);
+        const xBrace2 = new THREE.Mesh(new THREE.BoxGeometry(2.85, .18, .18), bridgeRailMat);
+        xBrace2.position.set(c.x, deckY - Math.min(2.2, dropH * .45) - .10, c.z);
+        xBrace2.rotation.set(0, yaw, -.44, 'YXZ');
+        sky.add(xBrace2);
       }
     }
     group.add(sky);
@@ -3307,7 +3424,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
     finGroup.name = 'Shark-Fin Hip Kicker';
     const latCenter = opt.hardOnSide ? opt.sideOffset : -opt.bSide * 1.85;
     const leanRoll = opt.hardOnSide ? opt.bSide * .14 : -opt.bSide * .18;
-    for (let d = -10.4; d <= 0; d += .82) {
+    let stepIdx = 0;
+    for (let d = -10.8; d <= 0; d += .82) {
       const s = opt.centerS + d;
       sampleTrailAt(tr, s, _tc, _tt, _tr);
       const yaw = Math.atan2(-_tt.x, -_tt.z);
@@ -3316,14 +3434,34 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const yCur = baseTrailHeight(kx, kz);
       const fwdStep = Math.min(.41, Math.max(.02, opt.centerS - s));
       const yNext = baseTrailHeight(kx + _tt.x * fwdStep, kz + _tt.z * fwdStep);
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.4, .18, .72), bridgeWood);
-      plank.position.set(kx, yCur + .20, kz);
-      plank.rotation.set(Math.atan2(yNext - yPrev, .41 + fwdStep), yaw, leanRoll, 'YXZ');
+      const entrySink = d < -9.2 ? ((-9.2 - d) / 1.6) * .16 : 0;
+      const pitch = Math.atan2(yNext - yPrev, .41 + fwdStep);
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.8, .20, .74), stepIdx === 0 ? featureGoldMat : bridgeWood);
+      plank.position.set(kx, yCur + .18 - entrySink, kz);
+      plank.rotation.set(pitch, yaw, leanRoll, 'YXZ');
       finGroup.add(plank);
+      // High-contrast orange/dark side stringer rails so shark-fin silhouette pops cleanly
+      for (const side of [-1.85, 1.85]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(.22, .32, .86), d > -3.5 ? featureOrangeMat : bridgeRailMat);
+        rail.position.set(kx + _tr.x * side, yCur + .22 - entrySink + Math.sin(leanRoll) * side, kz + _tr.z * side);
+        rail.rotation.set(pitch, yaw, leanRoll, 'YXZ');
+        finGroup.add(rail);
+      }
+      // Vertical under-deck support framing sunk cleanly into terrain
+      if (d > -7.5 && stepIdx % 3 === 0) {
+        const finH = Math.max(1.2, (d + 10.8) * .28 + 1.1);
+        for (const side of [-1.55, 1.55]) {
+          const pxPost = kx + _tr.x * side, pzPost = kz + _tr.z * side;
+          const post = new THREE.Mesh(new THREE.BoxGeometry(.24, finH, .24), bridgeRailMat);
+          post.position.set(pxPost, yCur - finH * .5 - .05, pzPost);
+          finGroup.add(post);
+        }
+      }
+      stepIdx++;
     }
     sampleTrailAt(tr, opt.centerS, _tc, _tt, _tr);
     const ax = _tc.x + _tr.x * latCenter, az = _tc.z + _tr.z * latCenter;
-    const lipBar = new THREE.Mesh(new THREE.BoxGeometry(3.5, .24, .32), proBlackMat);
+    const lipBar = new THREE.Mesh(new THREE.BoxGeometry(4.0, .28, .38), featureGoldMat);
     lipBar.position.set(ax, baseTrailHeight(ax, az) + .22, az);
     lipBar.rotation.set(0, Math.atan2(-_tt.x, -_tt.z), leanRoll, 'YXZ');
     finGroup.add(lipBar);
@@ -3351,13 +3489,22 @@ export function createWorld(materialFactory: MaterialFactory): World {
     }
   }
 
-  // Curved Timber Whale-Tail Boot (East Bowl, Sunrise Glade, Glacier West, Sunset Bluff, NE Ridge & Maple Couloir)
+  // Curved Timber Whale-Tail Booters (Main Ridge, East Bowl, Sunrise Glade, Glacier West, Sunset Bluff, NE Ridge & Maple Couloir)
+  const whaleTailSpecs: Array<{ tr: BuiltTrail; lipFrac: number; rampLen: number }> = [
+    { tr: mainBaseTrail, lipFrac: .158, rampLen: 13 },
+    { tr: eastTrail, lipFrac: .13, rampLen: 13 },
+    { tr: sunriseTrail, lipFrac: .16, rampLen: 13 },
+    { tr: glacierWestTrail, lipFrac: .50, rampLen: 13 },
+    { tr: eastBluffTrail, lipFrac: .15, rampLen: 13 },
+    { tr: neBluffTrail, lipFrac: .15, rampLen: 13 },
+    { tr: eastChuteTrail, lipFrac: .31, rampLen: 13 },
+  ];
   function addWhaleTailKicker(tr: BuiltTrail, lipFrac: number, rampLen: number) {
     const lipS = lipFrac * tr.length;
     const kicker = new THREE.Group();
     kicker.name = 'Timber whale-tail booter';
     let stepIdx = 0;
-    for (let d = 0.6; d <= rampLen; d += .80) {
+    for (let d = 0.2; d <= rampLen; d += .80) {
       const s = lipS - rampLen + d;
       sampleTrailAt(tr, s, _tc, _tt, _tr);
       const yaw = Math.atan2(-_tt.x, -_tt.z);
@@ -3365,29 +3512,39 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const yCur = baseTrailHeight(_tc.x, _tc.z);
       const fwdStep = Math.min(.40, Math.max(.02, lipS - s));
       const yNext = baseTrailHeight(_tc.x + _tt.x * fwdStep, _tc.z + _tt.z * fwdStep);
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(4.4, .18, .72), bridgeWood);
-      plank.position.set(_tc.x, yCur + .20, _tc.z);
-      plank.rotation.set(Math.atan2(yNext - yPrev, .40 + fwdStep), yaw, 0, 'YXZ');
+      const entrySink = d < 1.8 ? ((1.8 - d) / 1.6) * .16 : 0;
+      const pitch = Math.atan2(yNext - yPrev, .40 + fwdStep);
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(4.8, .20, .74), stepIdx === 0 ? featureGoldMat : bridgeWood);
+      plank.position.set(_tc.x, yCur + .18 - entrySink, _tc.z);
+      plank.rotation.set(pitch, yaw, 0, 'YXZ');
       kicker.add(plank);
-      if (d > rampLen * .38 && stepIdx % 3 === 0) {
-        for (const side of [-1.8, 1.8]) {
+      for (const side of [-2.32, 2.32]) {
+        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .30, .86), d > rampLen - 3.6 ? featureOrangeMat : bridgeRailMat);
+        kerb.position.set(_tc.x + _tr.x * side, yCur + .22 - entrySink, _tc.z + _tr.z * side);
+        kerb.rotation.set(pitch, yaw, 0, 'YXZ');
+        kicker.add(kerb);
+      }
+      if (d > rampLen * .32 && stepIdx % 3 === 0) {
+        for (const side of [-1.9, 1.9]) {
           const pxPost = _tc.x + _tr.x * side, pzPost = _tc.z + _tr.z * side;
           const topY = Math.min(yCur, baseTrailHeight(pxPost, pzPost)) - .14;
-          const post = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.4, .22), bridgeRailMat);
-          post.position.set(pxPost, topY - 1.7, pzPost);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(.26, 3.8, .26), bridgeRailMat);
+          post.position.set(pxPost, topY - 1.9, pzPost);
           kicker.add(post);
         }
       }
       stepIdx++;
     }
+    sampleTrailAt(tr, lipS, _tc, _tt, _tr);
+    const lipCoping = new THREE.Mesh(new THREE.BoxGeometry(5.0, .28, .38), featureGoldMat);
+    lipCoping.position.set(_tc.x, baseTrailHeight(_tc.x, _tc.z) + .22, _tc.z);
+    lipCoping.rotation.y = Math.atan2(-_tt.x, -_tt.z);
+    kicker.add(lipCoping);
     group.add(kicker);
   }
-  addWhaleTailKicker(eastTrail, .13, 13);
-  addWhaleTailKicker(sunriseTrail, .16, 13);
-  addWhaleTailKicker(glacierWestTrail, .50, 13);
-  addWhaleTailKicker(eastBluffTrail, .15, 13);
-  addWhaleTailKicker(neBluffTrail, .15, 13);
-  addWhaleTailKicker(eastChuteTrail, .31, 13);
+  for (const wt of whaleTailSpecs) {
+    addWhaleTailKicker(wt.tr, wt.lipFrac, wt.rampLen);
+  }
 
   // Timber A-Frame Bridge along trail
   function addTrailAFrame(tr: BuiltTrail, frac: number, halfSpan: number) {
@@ -4292,12 +4449,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
     }
   }
   jumpFlags(mainBaseTrail, .062, 0x589b6e);
+  jumpFlags(mainBaseTrail, .151, 0xf4cb72);
   jumpFlags(mainBaseTrail, .288, 0xd86246);
+  jumpFlags(mainBaseTrail, .372, 0xe97843);
   jumpFlags(mainBaseTrail, .408, 0xf4cb72);
   jumpFlags(mainBaseTrail, .534, 0xe97843);
   jumpFlags(mainBaseTrail, .682, 0xd86246);
   jumpFlags(mainBaseTrail, .784, 0xf4cb72);
   jumpFlags(mainBaseTrail, .819, 0xe97843);
+  jumpFlags(mainBaseTrail, .896, 0xf4cb72);
   jumpFlags(westTrail, .135, 0xf4cb72);
   jumpFlags(westTrail, .253, 0xf4cb72);
   jumpFlags(westTrail, .313, 0xe97843);
@@ -4402,7 +4562,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     trailLandmark('cedar', 'CEDAR OVERLOOK', 'BLUE · BRIDGES + SIDE GAP', westTrail, .11),
     trailLandmark('shadowpine', 'SHADOW PINE', '◆◆ PRO · WOODS GAPS & TECH', shadowTrail, .26),
     trailLandmark('woodsflow', 'WOODS FLOW', 'GREEN · FLOW + SIDE LOG RIDE', woodsFlowTrail, .30),
-    trailLandmark('skytable', 'SKY TABLE', '◆ BLACK · MAIN RIDGE GAPS', mainBaseTrail, .385),
+    trailLandmark('skytable', 'SKY TABLE', '◆ BLACK · WHALE-TAIL · FIN · DROP · BRIDGE', mainBaseTrail, .385),
     trailLandmark('innereast', 'FERN VALLEY', 'GREEN · FLOW + SIDE SKY-BRIDGE', innerEastTrail, .44),
     trailLandmark('eastjump', 'EAST JUMP LINE', '◆ BLACK · GAPS & SHARK-FIN', eastTrail, .225),
     trailLandmark('sunriseglade', 'SUNRISE GLADE', '◆◆ PRO · BIG-AIR GAPS & BRIDGE', sunriseTrail, .25),
@@ -4562,26 +4722,57 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   for (let i = 0; i < optionalFeatures.length; i++) {
     const opt = optionalFeatures[i];
-    if (opt.kind !== 'gap' && opt.kind !== 'skinny') continue;
+    if (
+      opt.kind !== 'gap' && opt.kind !== 'skinny'
+      && opt.kind !== 'sharkfin' && opt.kind !== 'drop' && opt.kind !== 'skybridge'
+    ) continue;
     const idx = THREE.MathUtils.clamp(Math.round(opt.centerS / opt.trail.ds), 0, opt.trail.count);
     const c = opt.trail.centers[idx];
     const t = opt.trail.tangents[idx];
     const r = opt.trail.rights[idx];
-    const gx = c.x + r.x * opt.sideOffset;
-    const gz = c.z + r.z * opt.sideOffset;
+    const latOff = opt.kind === 'sharkfin'
+      ? (opt.hardOnSide ? opt.sideOffset : -opt.bSide * 1.85)
+      : opt.sideOffset;
+    const gx = c.x + r.x * latOff;
+    const gz = c.z + r.z * latOff;
     const gy = height(gx, gz);
+    const label = opt.kind === 'gap' ? `${opt.trail.name} GAP`
+      : opt.kind === 'sharkfin' ? `${opt.trail.name} SHARK-FIN`
+        : opt.kind === 'drop' ? `${opt.trail.name} DROP`
+          : opt.kind === 'skybridge' ? `${opt.trail.name} SKY-BRIDGE`
+            : `${opt.trail.name} SKINNY`;
     parkZones.push({
       id: `${opt.kind}_${i}`,
-      kind: opt.kind === 'gap' ? 'gap' : 'skinny',
-      name: opt.kind === 'gap' ? `${opt.trail.name} GAP` : `${opt.trail.name} SKINNY`,
+      kind: opt.kind,
+      name: label,
       x: gx,
       y: gy,
       z: gz,
       tx: t.x,
       tz: t.z,
-      halfW: opt.kind === 'gap' ? 5.2 : 2.1,
-      halfL: opt.kind === 'gap' ? 12.0 : 8.5,
-      points: opt.kind === 'gap' ? 250 : 180,
+      halfW: opt.kind === 'gap' ? 5.2 : opt.kind === 'sharkfin' ? 3.8 : opt.kind === 'drop' ? 3.8 : 2.3,
+      halfL: opt.kind === 'gap' ? 12.0 : opt.kind === 'skybridge' ? 18.0 : opt.kind === 'sharkfin' ? 10.5 : opt.kind === 'drop' ? 9.0 : 8.5,
+      points: opt.kind === 'gap' ? 250 : opt.kind === 'skybridge' ? 240 : opt.kind === 'sharkfin' ? 230 : opt.kind === 'drop' ? 210 : 180,
+    });
+  }
+
+  for (let i = 0; i < whaleTailSpecs.length; i++) {
+    const wt = whaleTailSpecs[i];
+    const idx = THREE.MathUtils.clamp(Math.floor(wt.tr.count * wt.lipFrac), 0, wt.tr.count);
+    const c = wt.tr.centers[idx];
+    const t = wt.tr.tangents[idx];
+    parkZones.push({
+      id: `whaletail_${i}`,
+      kind: 'whaletail',
+      name: `${wt.tr.name} WHALE-TAIL`,
+      x: c.x,
+      y: height(c.x, c.z),
+      z: c.z,
+      tx: t.x,
+      tz: t.z,
+      halfW: 4.0,
+      halfL: 11.5,
+      points: 240,
     });
   }
 
@@ -4627,12 +4818,53 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const eggMossMat = materialFactory(0x4d734b, 'foliage');
   const eggBrownMat = materialFactory(0x6b4b32, 'wood');
 
-  for (const ep of eggPlacements) {
+  const eggSoilMat = materialFactory(0x7c6a4f, 'dirt');
+  const eggGrassMat = materialFactory(0x6e8f58, 'foliage');
+
+  for (let eggIdx = 0; eggIdx < eggPlacements.length; eggIdx++) {
+    const ep = eggPlacements[eggIdx];
     const gy = baseTrailHeight(ep.x, ep.z);
+    // Match the rendered clipmap mesh surface (`yy - .16`) so zero gap ever appears beneath props
+    const renderY = gy - .16;
     const eggGroup = new THREE.Group();
     eggGroup.name = `Hidden Easter Egg: ${ep.id}`;
-    eggGroup.position.set(ep.x, gy, ep.z);
+    eggGroup.position.set(ep.x, renderY, ep.z);
     eggGroup.rotation.y = ep.yaw + (ep.sideChosen === 1 ? -Math.PI * .35 : Math.PI * .35);
+
+    // Deep buried foundation collar so edges seamlessly blend into the terraced pocket on every angle
+    const padR = (ep.id === 'egg_ufo' || ep.id === 'egg_giant_duck') ? 5.1 : 4.5;
+    const skirtMat = ep.id === 'egg_ufo' ? slabMat
+      : ep.id === 'egg_giant_duck' ? eggMossMat
+        : ep.id === 'egg_golden_bike' || ep.id === 'egg_spirit_bell' ? slabMat
+          : eggSoilMat;
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(padR * .94, padR * 1.18, 1.75, 16), skirtMat);
+    skirt.position.set(0, -.86, 0);
+    eggGroup.add(skirt);
+
+    // Organic ring of perimeter mossy boulders, dirt stones & grass tufts seated directly into terrain
+    const ringCount = 10;
+    for (let ri = 0; ri < ringCount; ri++) {
+      const a = (ri / ringCount) * Math.PI * 2 + eggIdx * .7;
+      const dist = padR * (.86 + ((ri * 37 + eggIdx * 13) % 10) * .032);
+      const wx = ep.x + Math.cos(a) * dist;
+      const wz = ep.z + Math.sin(a) * dist;
+      const wy = baseTrailHeight(wx, wz) - .26;
+      const sc = .58 + ((ri * 29 + eggIdx * 11) % 10) * .065;
+      const stone = new THREE.Mesh(rockSlabGeo, ri % 3 === 0 ? rockMat : slabMat);
+      stone.position.set(wx, wy, wz);
+      stone.scale.set(sc * 1.25, sc * .58, sc * .98);
+      stone.rotation.set(.12, a, (ri % 2 ? .08 : -.08));
+      group.add(stone);
+
+      if (ri % 2 === 0) {
+        const tx = wx + Math.cos(a + .32) * .75;
+        const tz = wz + Math.sin(a + .32) * .75;
+        const tuft = new THREE.Mesh(new THREE.ConeGeometry(.38 * sc, .78 * sc, 5), eggGrassMat);
+        tuft.position.set(tx, baseTrailHeight(tx, tz) - .04, tz);
+        tuft.rotation.y = a;
+        group.add(tuft);
+      }
+    }
 
     if (ep.id === 'egg_golden_bike') {
       // Vermilion Torii Gate + stone plinth + miniature golden DH bike sculpture + stone lantern
