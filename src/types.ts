@@ -49,11 +49,20 @@ export interface ParkZone {
   points: number;
 }
 
+export interface EasterEgg {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  radius: number;
+}
+
 export interface World {
   group: THREE.Group;
   length: number;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   landmarks: Landmark[];
+  easterEggs?: EasterEgg[];
   trailPaths: Array<Array<{ x: number; z: number }>>;
   trailDifficulties?: TrailDifficulty[];
   parkZones: ParkZone[];

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { applySpeedBoost, createRiderState, resetPhysics, updatePhysics } from './physics';
 import { getSavedRiderName } from './leaderboard';
 import type {
+  EasterEgg,
   InputState,
   Landmark,
   LandingQuality,
@@ -63,6 +64,7 @@ export interface TrickBagStatus {
 export interface FreerideUpdateResult {
   events: PhysicsEvent[];
   discoveredLandmark: Landmark | null;
+  discoveredEasterEgg: EasterEgg | null;
   parkCallouts: ParkCallout[];
   comboBroken: boolean;
   comboBanked: { count: number; points: number } | null;
@@ -70,7 +72,14 @@ export interface FreerideUpdateResult {
   newTrickMastered: string | null;
 }
 
+export interface SecretsStatus {
+  foundIds: string[];
+  foundNames: string[];
+  total: number;
+}
+
 const SUMMIT_PB_KEY = 'sunbreak.summitBestSec.v1';
+const SECRETS_KEY = 'sunbreak.secrets.v1';
 export const TRACKED_TRICKS = [
   'BACKFLIP',
   'FRONTFLIP',
@@ -113,6 +122,7 @@ export class FreerideSession {
   summitBestSec: number | null = null;
   summitLastDeltaSec: number | null = null;
   private masteredTricks = new Set<string>();
+  private discoveredSecrets = new Set<string>();
 
   private readonly neutral = emptyInput();
   private previousAirborne = false;
@@ -127,7 +137,44 @@ export class FreerideSession {
   constructor(readonly world: World) {
     this.player = createRiderState(0, getSavedRiderName(), 0xe97b45);
     this.summitBestSec = this.loadSummitBest();
+    this.loadSecrets();
     this.placeAtLandmark('summit');
+  }
+
+  private loadSecrets(): void {
+    try {
+      const raw = localStorage.getItem(SECRETS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          if (typeof id === 'string' && id) this.discoveredSecrets.add(id);
+        }
+      }
+    } catch {
+      // Ignore storage denial or corrupt payloads.
+    }
+  }
+
+  private saveSecrets(): void {
+    try {
+      localStorage.setItem(SECRETS_KEY, JSON.stringify(Array.from(this.discoveredSecrets)));
+    } catch {
+      // Ignore storage denial.
+    }
+  }
+
+  getSecretsStatus(): SecretsStatus {
+    const eggs = this.world.easterEggs ?? [];
+    const foundIds: string[] = [];
+    const foundNames: string[] = [];
+    for (const egg of eggs) {
+      if (this.discoveredSecrets.has(egg.id)) {
+        foundIds.push(egg.id);
+        foundNames.push(egg.name);
+      }
+    }
+    return { foundIds, foundNames, total: eggs.length };
   }
 
   private loadSummitBest(): number | null {
@@ -309,6 +356,7 @@ export class FreerideSession {
       return {
         events: [],
         discoveredLandmark: null,
+        discoveredEasterEgg: null,
         parkCallouts: [],
         comboBroken: false,
         comboBanked: null,
@@ -526,9 +574,23 @@ export class FreerideSession {
       }
     }
 
+    let discoveredEasterEgg: EasterEgg | null = null;
+    const eggs = this.world.easterEggs ?? [];
+    for (const egg of eggs) {
+      if (!this.discoveredSecrets.has(egg.id) && Math.hypot(px - egg.x, pz - egg.z) <= egg.radius) {
+        this.discoveredSecrets.add(egg.id);
+        this.saveSecrets();
+        this.player.score += 500;
+        applySpeedBoost(this.player, 6.5, 1.0);
+        discoveredEasterEgg = egg;
+        break;
+      }
+    }
+
     return {
       events,
       discoveredLandmark,
+      discoveredEasterEgg,
       parkCallouts,
       comboBroken,
       comboBanked,

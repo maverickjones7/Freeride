@@ -1401,6 +1401,7 @@ function tick(dt: number) {
   const {
     events,
     discoveredLandmark,
+    discoveredEasterEgg,
     parkCallouts,
     comboBroken,
     comboBanked,
@@ -1570,6 +1571,13 @@ function tick(dt: number) {
       }
     }
   }
+
+  if (discoveredEasterEgg) {
+    const secrets = session.getSecretsStatus();
+    analytics.recordLandmark(`SECRET: ${discoveredEasterEgg.name}`.slice(0, 72));
+    hud.notify(`<small>SECRET FOUND · ${secrets.foundIds.length}/${secrets.total} · +500 PTS</small>${discoveredEasterEgg.name}`);
+    audio.bank();
+  }
 }
 
 let pendingRenderTime = 0;
@@ -1712,6 +1720,7 @@ function render(dt: number, draw = true) {
       dailyChallenge: dailyChallenges.getStatus(),
       summitRun: session.getSummitRunStatus(),
       trickBag: session.getTrickBagStatus(),
+      secrets: session.getSecretsStatus(),
       photoMode,
       replayMode,
       replayInfo: clipInfo,

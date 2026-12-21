@@ -1,5 +1,5 @@
 import type { CameraMode } from './presentation';
-import { TRACKED_TRICKS, type ComboSummary, type FreeridePhase, type SessionMarker, type SummitRunStatus, type TrickBagStatus } from './freeride';
+import { TRACKED_TRICKS, type ComboSummary, type FreeridePhase, type SecretsStatus, type SessionMarker, type SummitRunStatus, type TrickBagStatus } from './freeride';
 import type { RiderState, WeatherMode, World } from './types';
 import {
   formatRunTimestamp,
@@ -47,6 +47,7 @@ export interface HudState {
   dailyChallenge: DailyChallengeStatus;
   summitRun: SummitRunStatus;
   trickBag: TrickBagStatus;
+  secrets?: SecretsStatus;
   photoMode: boolean;
   replayMode: boolean;
   replayInfo: { available: boolean; title: string; kind: string };
@@ -390,6 +391,7 @@ export class HUD {
           <div><span>SUMMIT PB</span><b id="pause-summit-pb">--</b></div>
         </div>
         <div class="trick-bag-card" id="pause-trick-bag"></div>
+        <div class="trick-bag-card" id="pause-secrets-card"></div>
         <div id="pause-daily-card"></div>
         <div class="pause-board-actions">
           <button class="garage-sub-btn accent" data-action="open-lobby">MULTIPLAYER LOBBY</button>
@@ -1789,6 +1791,28 @@ export class HUD {
             }).join('')}
           </div>
         `;
+      }
+      const secrets = s.secrets;
+      if (secrets) {
+        const secEl = document.getElementById('pause-secrets-card');
+        if (secEl) {
+          const slots: string[] = [];
+          for (let i = 0; i < secrets.total; i++) {
+            const name = secrets.foundNames[i];
+            slots.push(
+              name
+                ? `<div class="trick-bag-item done"><span>★</span><b>${escapeHtml(name)}</b></div>`
+                : `<div class="trick-bag-item"><span>?</span><b>HIDDEN SECRET</b></div>`
+            );
+          }
+          secEl.innerHTML = `
+            <div class="trick-bag-head">
+              <span>HIDDEN HARD-TRAIL SECRETS · +500 PTS</span>
+              <b>${secrets.foundIds.length} / ${secrets.total}</b>
+            </div>
+            <div class="trick-bag-grid">${slots.join('')}</div>
+          `;
+        }
       }
       (this.el('pause-warp-btn') as HTMLButtonElement).disabled = !s.marker;
       (this.el('pause-replay-btn') as HTMLButtonElement).disabled = !s.replayInfo.available;
