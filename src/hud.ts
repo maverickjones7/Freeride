@@ -72,6 +72,7 @@ export interface CustomBikeHudInfo {
   scale: number;
   hideRider: boolean;
   isDefault?: boolean;
+  builtInStyle?: 'tues' | 'surron';
 }
 
 const ICON_NE = `<svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M6 4.5h5.5V10"/></svg>`;
@@ -228,6 +229,13 @@ export class HUD {
               <button class="garage-btn title-lobby-cta" data-action="open-lobby">MULTIPLAYER LOBBIES <span id="title-lobby-sub">CREATE OR JOIN ROOM</span></button>
               <button class="garage-btn" data-action="import-bike">IMPORT BIKE <span>.GLB / .FBX / .OBJ</span></button>
               <button class="garage-btn" data-action="open-leaderboard">LEADERBOARD <span id="title-lb-sub">${this.topScoreCache > 0 ? `GLOBAL TOP ${this.topScoreCache}` : 'GLOBAL BOARD'}</span></button>
+            </div>
+          </div>
+          <div class="garage-tune-row" id="title-bike-style-row" style="margin-top:8px;justify-content:center;gap:8px;">
+            <span style="opacity:.78;font-size:10px;letter-spacing:.12em;">BIKE</span>
+            <div class="garage-tune-btns">
+              <button type="button" class="garage-sub-btn active" data-action="set-bike-style" data-payload="tues">YT TUES DH</button>
+              <button type="button" class="garage-sub-btn" data-action="set-bike-style" data-payload="surron">SUR-RON</button>
             </div>
           </div>
           <div class="title-bike-meta hidden" id="title-bike-meta">
@@ -408,6 +416,13 @@ export class HUD {
             <span>BIKE MODEL</span>
             <b id="garage-bike-name">YT TUES DH</b>
           </div>
+          <div class="garage-tune-row" id="garage-style-row">
+            <span>STYLE</span>
+            <div class="garage-tune-btns">
+              <button type="button" class="garage-sub-btn active" data-action="set-bike-style" data-payload="tues">YT TUES DH</button>
+              <button type="button" class="garage-sub-btn" data-action="set-bike-style" data-payload="surron">SUR-RON</button>
+            </div>
+          </div>
           <div class="garage-actions">
             <button class="garage-btn" data-action="import-bike">UPLOAD .GLB / .FBX / .OBJ</button>
             <button class="garage-sub-btn hidden" id="bike-flip-btn" data-action="flip-bike">FLIP 180°</button>
@@ -440,7 +455,7 @@ export class HUD {
         <p>Ground: W / ↑ pedal · A D / ← → steer · S / ↓ brake · Space preload/hop · C manual<br>
         Air: W / ↑ frontflip · S / ↓ backflip · A D / ← → turn &amp; whip · Space + A/D mega whip<br>
         G drop session marker · B warp to marker · O photo mode · H slow-mo highlight replay<br>
-        E / Tab switch camera · V cycle weather (Dawn / Golden / Rain / Fog / Night) · 1–7 tricks</p>
+        E / Tab switch camera · V cycle weather (Dawn / Golden / Rain / Fog / Night) · 1–0 tricks</p>
         ${DISCLAIMER_HTML}
       </div>
 
@@ -762,7 +777,7 @@ export class HUD {
     touchContainer.querySelectorAll<HTMLElement>('[data-touch-trick]').forEach(btn => {
       bindHoldButton(btn, pressed => {
         if (pressed) {
-          this.touchTrickIndex = (this.touchTrickIndex % 7) + 1;
+          this.touchTrickIndex = (this.touchTrickIndex % 10) + 1;
           onTouchTrick?.(this.touchTrickIndex);
         } else {
           onTouchTrick?.(0);
@@ -1669,6 +1684,10 @@ export class HUD {
     this.el('bike-rider-btn').classList.toggle('hidden', !active);
     this.el('bike-reset-btn').classList.toggle('hidden', !(isCustomOverride || hasCustomTweaks));
 
+    const activeStyle = info?.isDefault ? (info.builtInStyle ?? 'tues') : null;
+    this.root.querySelectorAll<HTMLElement>('[data-action="set-bike-style"]').forEach(btn => {
+      btn.classList.toggle('active', activeStyle !== null && btn.dataset.payload === activeStyle);
+    });
     if (info) {
       const shortName = info.fileName.replace(/\.[^.]+$/, '').slice(0, 26).toUpperCase();
       this.el('title-bike-tag').textContent = `ACTIVE: ${shortName}`;

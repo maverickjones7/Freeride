@@ -24,9 +24,9 @@ interface Dynamics {
   preload: number;
   wasCrouching: boolean;
   cooldown: number;
-  trickId: number;
-  trickTime: number;
-  pendingScore: number;
+  styleTrickId: number;
+  styleTrickTime: number;
+  completedStyles: number[];
   frontVel: number;
   rearVel: number;
   recoveryTime: number;
@@ -42,9 +42,21 @@ interface Dynamics {
 }
 
 const dynamics = new WeakMap<RiderState, Dynamics>();
-const trickNames = ['', 'TABLETOP', 'X-UP', 'SUPERMAN', 'TAILWHIP', '360', 'BACKFLIP', 'FRONTFLIP'];
-const trickScores = [0, 180, 150, 300, 350, 400, 500, 550];
-const trickDurations = [0, .85, .7, 1.0, .95, 1.08, 1.1, 1.08];
+const trickNames = [
+  '',
+  'TABLETOP',
+  'X-UP',
+  'SUPERMAN',
+  'TAILWHIP',
+  '360 SPIN',
+  'BACKFLIP',
+  'FRONTFLIP',
+  'BARSPIN',
+  'NO HANDER',
+  'NAC-NAC',
+];
+const trickScores = [0, 180, 150, 300, 350, 400, 500, 550, 260, 280, 320];
+const trickDurations = [0, .85, .70, 1.00, .95, .95, .90, .88, .62, .80, .88];
 const grip: Record<string, number> = { rock: .82, dirt: 1.0, wood: .95, grass: .72, scree: .64, asphalt: 1.15 };
 const rollingDrag: Record<string, number> = { rock: .85, dirt: .60, wood: .50, grass: 1.15, scree: 1.25, asphalt: .28 };
 const TAU = Math.PI * 2;
@@ -52,6 +64,24 @@ const MAX_SPEED_MS = 100 / 3.6;
 const clamp = THREE.MathUtils.clamp;
 const damp = THREE.MathUtils.damp;
 const colliderScratch: WorldCollider[] = [];
+
+function formatFlipLabel(flips: number, isBackflip: boolean): string {
+  const base = isBackflip ? 'BACKFLIP' : 'FRONTFLIP';
+  if (flips <= 1) return base;
+  if (flips === 2) return `DOUBLE ${base}`;
+  if (flips === 3) return `TRIPLE ${base}`;
+  if (flips === 4) return `QUAD ${base}`;
+  return `${flips}X ${base}`;
+}
+
+function formatSpinLabel(spins180: number): string {
+  if (spins180 <= 1) return '180';
+  return `${spins180 * 180} SPIN`;
+}
+
+function isStyleTrick(id: number): boolean {
+  return id === 1 || id === 2 || id === 3 || id === 4 || id === 8 || id === 9 || id === 10;
+}
 
 function spatialBump(x: number, z: number, scale: number): number {
   return Math.sin(x * scale + Math.cos(z * scale * 1.17) * 1.6)
@@ -64,7 +94,7 @@ function memory(state: RiderState): Dynamics {
     value = {
       initialized: false, worldY: 0, prevCenterY: 0, prevHFront: 0, prevHRear: 0, groundVy: 0,
       lateralVelocity: 0, yawRate: 0, preload: 0, wasCrouching: false, cooldown: 0,
-      trickId: 0, trickTime: 0, pendingScore: 0, frontVel: 0, rearVel: 0,
+      styleTrickId: 0, styleTrickTime: 0, completedStyles: [], frontVel: 0, rearVel: 0,
       recoveryTime: 0, crashDirection: 1,
       pitchRate: 0, whip: 0, whipVel: 0, maxWhip: 0,
       airPitchAccum: 0, airYawAccum: 0, airVx: 0, airVz: 0,
@@ -207,19 +237,21 @@ export function updatePhysics(
 
   // Open-world 360-degree steering & carving physics (plus full air turn/whip separation)
   const steer = clamp(input.steer, -1, 1);
+  const requestedTrick = clamp(Math.floor(input.trick), 0, 10);
+  const spinTrickHeld = state.airborne && requestedTrick === 5;
   const absSpeed = Math.abs(state.speed);
   const slideFactor = input.brake && absSpeed > 10 ? .72 : 1.0;
-  const pureWhipHeld = state.airborne && (input.crouch || input.manual) && steer !== 0 && !m.trickId;
-  // In air: A/D turns smoothly up to 300 deg/s; Space+A/D holds heading while whipping sideways
+  const pureWhipHeld = state.airborne && (input.crouch || input.manual) && steer !== 0 && !m.styleTrickId && !spinTrickHeld;
+  // In air: A/D or 5 spins continuously; Space+A/D holds heading while whipping sideways
   const maxYawRate = state.airborne
-    ? (pureWhipHeld ? .55 : 5.2 * tuning.airSpinMul)
+    ? (spinTrickHeld ? 6.8 * tuning.airSpinMul : pureWhipHeld ? .55 : 5.2 * tuning.airSpinMul)
     : absSpeed < 2.5
       ? 1.65
       : clamp(2.15 - absSpeed * .028, .85, 2.05) * (state.speed < 0 ? -1 : 1);
   const targetYawRate = state.airborne
-    ? -steer * maxYawRate
+    ? (spinTrickHeld ? (steer !== 0 ? -steer : -1) * maxYawRate : -steer * maxYawRate)
     : -steer * maxYawRate * (0.7 + 0.3 * clamp(surfaceGrip, 0.4, 1.3));
-  m.yawRate = damp(m.yawRate, targetYawRate, state.airborne ? 7.5 : 8.5 * clamp(surfaceGrip, 0.5, 1.3) * slideFactor, dt);
+  m.yawRate = damp(m.yawRate, targetYawRate, state.airborne ? (spinTrickHeld ? 14 : 7.5) : 8.5 * clamp(surfaceGrip, 0.5, 1.3) * slideFactor, dt);
   state.yaw += m.yawRate * dt;
 
   // Lateral drift slip on loose scree/grass or brake slides
@@ -341,9 +373,9 @@ export function updatePhysics(
     state.y = Math.max(.02, m.worldY - ground);
     m.cooldown = Math.max(m.cooldown, ledgeFreefall ? .22 : .38);
     m.preload = 0;
-    m.pendingScore = 0;
-    m.trickId = 0;
-    m.trickTime = 0;
+    m.styleTrickId = 0;
+    m.styleTrickTime = 0;
+    m.completedStyles.length = 0;
     m.airVx = fwdX * state.speed + rightX * m.lateralVelocity;
     m.airVz = fwdZ * state.speed + rightZ * m.lateralVelocity;
     const launchHoriz = Math.hypot(m.airVx, m.airVz);
@@ -379,70 +411,84 @@ export function updatePhysics(
     frontTarget = .01;
     rearTarget = .01;
 
-    const requestedTrick = clamp(Math.floor(input.trick), 0, 7);
-    if (requestedTrick > 0 && !m.trickId && state.airTime > .04) {
-      m.trickId = requestedTrick;
-      m.trickTime = 0;
-      state.trick = trickNames[requestedTrick];
+    // Style tricks (1-4, 8-10) run independently so flips/spins always stack with them
+    if (isStyleTrick(requestedTrick) && !m.styleTrickId && state.airTime > .04) {
+      m.styleTrickId = requestedTrick;
+      m.styleTrickTime = 0;
     }
-    if (m.trickId) {
-      m.trickTime += dt;
-      const progress = clamp(m.trickTime / trickDurations[m.trickId], 0, 1);
+    let stylePose = 0;
+    if (m.styleTrickId) {
+      m.styleTrickTime += dt;
+      const dur = trickDurations[m.styleTrickId];
+      const progress = clamp(m.styleTrickTime / dur, 0, 1);
       const smooth = progress * progress * (3 - 2 * progress);
       state.trickRotation = smooth * TAU;
-      if (progress >= 1 && m.pendingScore === 0) m.pendingScore = trickScores[m.trickId];
-    }
-    const trickAngle = state.trickRotation;
-    const pose = Math.sin(Math.min(1, m.trickTime / (trickDurations[m.trickId] || 1)) * Math.PI);
-
-    // WASD / Arrow air pitch control: S/Down pulls back (backflip), W/Up dips nose (frontflip)
-    if (m.trickId === 6) {
-      state.pitch = wheelPitch + trickAngle;
-    } else if (m.trickId === 7) {
-      state.pitch = wheelPitch - trickAngle;
+      stylePose = Math.sin(progress * Math.PI);
+      if (progress >= 0.9 && !m.completedStyles.includes(m.styleTrickId)) {
+        m.completedStyles.push(m.styleTrickId);
+      }
+      if (progress >= 1 && requestedTrick !== m.styleTrickId) {
+        m.styleTrickId = 0;
+        m.styleTrickTime = 0;
+        state.trickRotation = 0;
+      }
     } else {
-      const pitchInput = (input.brake ? 1 : 0) - (input.pedal ? 1 : 0);
-      if (pitchInput !== 0) {
-        m.pitchRate = damp(m.pitchRate, pitchInput * 5.8 * tuning.airSpinMul, 10, dt);
-        const dp = m.pitchRate * dt;
-        state.pitch += dp;
-        m.airPitchAccum += dp;
-      } else {
-        m.pitchRate = damp(m.pitchRate, 0, 8.5, dt);
-        const dp = m.pitchRate * dt;
-        state.pitch += dp;
-        m.airPitchAccum += dp;
-        const nearDiff = Math.atan2(Math.sin(wheelPitch - state.pitch), Math.cos(wheelPitch - state.pitch));
-        if (Math.abs(nearDiff) < .55 && Math.abs(m.pitchRate) < .6) {
-          state.pitch += nearDiff * Math.min(1, dt * 2.2);
-        }
+      state.trickRotation = 0;
+    }
+
+    // Continuous flip control: 6/S/Down pulls backflip, 7/W/Up pushes frontflip (never capped at 1 flip)
+    const pitchInput = (requestedTrick === 6 ? 1 : 0) - (requestedTrick === 7 ? 1 : 0)
+      || ((input.brake ? 1 : 0) - (input.pedal ? 1 : 0));
+    if (pitchInput !== 0) {
+      m.pitchRate = damp(m.pitchRate, pitchInput * 7.0 * tuning.airSpinMul, 14, dt);
+      const dp = m.pitchRate * dt;
+      state.pitch += dp;
+      m.airPitchAccum += dp;
+    } else {
+      m.pitchRate = damp(m.pitchRate, 0, 10, dt);
+      const dp = m.pitchRate * dt;
+      state.pitch += dp;
+      m.airPitchAccum += dp;
+      const nearDiff = Math.atan2(Math.sin(wheelPitch - state.pitch), Math.cos(wheelPitch - state.pitch));
+      if (Math.abs(nearDiff) < .85 && Math.abs(m.pitchRate) < 1.1) {
+        const align = nearDiff * Math.min(1, dt * 3.8);
+        state.pitch += align;
+        m.airPitchAccum += align;
       }
     }
 
-    // WASD / Arrow air whip & turn: A/D whips + turns; Space/C + A/D holds a huge moto whip
-    const whipTarget = m.trickId === 1 ? 0 : pureWhipHeld ? -steer * 1.32 : -steer * .58;
+    // Air whip & roll (A/D whips + turns; Space/C + A/D holds a huge moto whip)
+    const whipTarget = m.styleTrickId === 1 ? 0 : pureWhipHeld ? -steer * 1.32 : -steer * .58;
     m.whipVel += ((whipTarget - m.whip) * 65 - m.whipVel * 11.5) * dt;
     m.whip = clamp(m.whip + m.whipVel * dt, -1.48, 1.48);
     state.whip = m.whip;
     m.maxWhip = Math.max(m.maxWhip, Math.abs(m.whip));
     m.airYawAccum += m.yawRate * dt;
 
-    const targetAirRoll = (m.trickId === 1 ? pose * 1.12 : 0) + (pureWhipHeld ? -steer * .74 : -steer * .46) - m.whip * .18;
+    const targetAirRoll = (m.styleTrickId === 1 ? stylePose * 1.12 : 0) + (pureWhipHeld ? -steer * .74 : -steer * .46) - m.whip * .18;
     state.roll = damp(state.roll, targetAirRoll, 9, dt);
-    if (m.trickId === 5) state.yaw += (m.trickTime < trickDurations[5] ? (TAU / trickDurations[5]) * dt * .85 : 0);
 
-    // Live mid-air trick indicator when performing manual WASD/Arrow tricks
-    if (!m.trickId) {
-      if (Math.abs(m.airPitchAccum) > 1.4) {
-        state.trick = m.airPitchAccum > 0 ? 'BACKFLIP' : 'FRONTFLIP';
-      } else if (Math.abs(m.airYawAccum) > 1.7) {
-        state.trick = Math.abs(m.airYawAccum) > 4.8 ? '360 SPIN' : 'AIR TURN';
-      } else if (Math.abs(m.whip) > .48) {
-        state.trick = pureWhipHeld ? 'MOTO WHIP' : 'WHIP';
-      } else if (state.trick === 'BACKFLIP' || state.trick === 'FRONTFLIP' || state.trick === '360 SPIN' || state.trick === 'AIR TURN' || state.trick === 'MOTO WHIP' || state.trick === 'WHIP') {
-        state.trick = '';
-      }
+    // Live mid-air combo indicator (updates in real time to DOUBLE/TRIPLE/QUAD & 360/720/1080)
+    const liveParts: string[] = [];
+    if (Math.abs(m.airPitchAccum) > 1.4) {
+      const liveFlips = Math.max(1, Math.round(Math.abs(m.airPitchAccum) / TAU));
+      liveParts.push(formatFlipLabel(liveFlips, m.airPitchAccum > 0));
     }
+    if (Math.abs(m.airYawAccum) > 2.25) {
+      const liveSpins = Math.max(1, Math.round(Math.abs(m.airYawAccum) / Math.PI));
+      liveParts.push(formatSpinLabel(liveSpins));
+    } else if (spinTrickHeld || Math.abs(m.airYawAccum) > 1.7) {
+      liveParts.push(spinTrickHeld ? '360 SPIN' : 'AIR TURN');
+    }
+    if (m.styleTrickId) {
+      liveParts.push(trickNames[m.styleTrickId]);
+    } else if (m.completedStyles.length > 0) {
+      liveParts.push(trickNames[m.completedStyles[m.completedStyles.length - 1]]);
+    }
+    if (liveParts.length === 0 && Math.abs(m.whip) > .48) {
+      liveParts.push(pureWhipHeld ? 'MOTO WHIP' : 'WHIP');
+    }
+    state.trick = liveParts.join(' ');
 
     if (state.y <= 0 && state.airTime > .09) {
       const airSpeed = Math.hypot(m.airVx, m.airVz);
@@ -453,7 +499,7 @@ export function updatePhysics(
       const impact = Math.max(0, -(state.vy - slope * airSpeed * Math.cos(yawDiff)));
       const pitchDiff = Math.atan2(Math.sin(state.pitch - wheelPitch), Math.cos(state.pitch - wheelPitch));
       const angleError = Math.abs(pitchDiff);
-      const didFlipAttempt = m.trickId === 6 || m.trickId === 7 || Math.abs(m.airPitchAccum) > 1.85;
+      const didFlipAttempt = Math.abs(m.airPitchAccum) > 1.85;
       const badRotation = didFlipAttempt && angleError > 1.25;
 
       state.airborne = false;
@@ -479,7 +525,9 @@ export function updatePhysics(
         state.crash = 1.4;
         m.recoveryTime = 0;
         m.crashDirection = steer || 1;
-        m.pendingScore = 0;
+        m.styleTrickId = 0;
+        m.styleTrickTime = 0;
+        m.completedStyles.length = 0;
         state.whip = 0;
         m.whip = 0;
         m.whipVel = 0;
@@ -498,31 +546,30 @@ export function updatePhysics(
           m.lateralVelocity = -Math.sin(yawDiff) * Math.min(6, airSpeed * .25);
         }
 
-        if (m.pendingScore > 0) {
-          const points = Math.round(m.pendingScore * qualMul);
+        // Combine ALL landed components: multi-flips, spins, style tricks, and whips
+        const flips = Math.abs(m.airPitchAccum) > 4.1 ? Math.max(1, Math.round(Math.abs(m.airPitchAccum) / TAU)) : 0;
+        const spins180 = Math.abs(m.airYawAccum) > 2.25 ? Math.round(Math.abs(m.airYawAccum) / Math.PI) : 0;
+        const whipped = m.maxWhip > .48 && spins180 === 0 && !m.completedStyles.includes(4);
+        if (flips > 0 || spins180 > 0 || m.completedStyles.length > 0 || whipped) {
+          const parts: string[] = [];
+          if (flips > 0) parts.push(formatFlipLabel(flips, m.airPitchAccum > 0));
+          if (spins180 > 0) parts.push(formatSpinLabel(spins180));
+          let stylePts = 0;
+          for (let si = 0; si < m.completedStyles.length; si++) {
+            const sid = m.completedStyles[si];
+            parts.push(trickNames[sid]);
+            stylePts += trickScores[sid];
+          }
+          if (whipped) parts.push(m.maxWhip > .95 ? 'MEGA WHIP' : 'WHIP');
+          const flipUnit = m.airPitchAccum > 0 ? 500 : 550;
+          const flipPts = flips > 0 ? flips * flipUnit + ((flips * (flips - 1)) / 2) * 175 : 0;
+          const spinPts = spins180 > 0 ? spins180 * 180 + Math.floor(spins180 / 2) * 40 : 0;
+          const whipPts = whipped ? (m.maxWhip > .95 ? 280 : 180) : 0;
+          const basePts = flipPts + spinPts + stylePts + whipPts;
+          const points = Math.round(basePts * qualMul);
           state.score += points;
           state.boost = Math.min(1, state.boost + points / 1200);
-          events.push({ type: 'trick', force: impact, score: points, name: state.trick, quality });
-        } else {
-          // Score manual WASD/Arrow tricks landed cleanly
-          const flips = Math.abs(m.airPitchAccum) > 4.1 ? Math.max(1, Math.round(Math.abs(m.airPitchAccum) / TAU)) : 0;
-          const spins180 = Math.abs(m.airYawAccum) > 2.25 ? Math.round(Math.abs(m.airYawAccum) / Math.PI) : 0;
-          const whipped = m.maxWhip > .48;
-          if (flips > 0 || spins180 > 0 || whipped) {
-            const parts: string[] = [];
-            if (flips > 0) parts.push(`${flips >= 2 ? 'DOUBLE ' : ''}${m.airPitchAccum > 0 ? 'BACKFLIP' : 'FRONTFLIP'}`);
-            if (spins180 >= 4) parts.push('720');
-            else if (spins180 === 3) parts.push('540');
-            else if (spins180 === 2) parts.push('360');
-            else if (spins180 === 1) parts.push('180');
-            if (whipped && spins180 === 0) parts.push(m.maxWhip > .95 ? 'MEGA WHIP' : 'WHIP');
-            const label = parts.join(' ');
-            const basePts = flips * 500 + spins180 * 180 + (whipped && spins180 === 0 ? (m.maxWhip > .95 ? 280 : 180) : 0);
-            const points = Math.round(basePts * qualMul);
-            state.score += points;
-            state.boost = Math.min(1, state.boost + points / 1200);
-            events.push({ type: 'trick', force: impact, score: points, name: label, quality });
-          }
+          events.push({ type: 'trick', force: impact, score: points, name: parts.join(' '), quality });
         }
         state.pitch = wheelPitch;
         state.whip = 0;
@@ -531,8 +578,9 @@ export function updatePhysics(
         m.pitchRate = 0;
         state.trickRotation = 0;
         state.trick = '';
-        m.pendingScore = 0;
-        m.trickId = 0;
+        m.styleTrickId = 0;
+        m.styleTrickTime = 0;
+        m.completedStyles.length = 0;
       }
       m.cooldown = .26;
     }

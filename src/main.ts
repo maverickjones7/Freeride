@@ -10,12 +10,17 @@ import { HUD } from './hud';
 import { GameAudio } from './audio';
 import {
   applyCustomBikeTransform,
+  BUILTIN_BIKES,
   clearSavedCustomBike,
   loadBikeFromFile,
+  loadBuiltInBike,
   loadDefaultTuesBike,
   loadSavedCustomBike,
+  readSelectedBikeStyle,
   saveDefaultBikeSettings,
+  saveSelectedBikeStyle,
   updateStoredBikeSettings,
+  type BuiltInBikeStyle,
   type LoadedCustomBike,
 } from './bike-importer';
 import type { InputState, WeatherMode } from './types';
@@ -361,13 +366,13 @@ function applyBikeState(bike: LoadedCustomBike | null) {
     playerVisual.setCustomBike(bike ? bike.root : null, bike ? bike.settings.hideRider : false, bike?.rig ?? null);
     applyGarageColorway();
   }
-  hud.setCustomBikeInfo(bike ? { fileName: bike.fileName, isDefault: bike.isDefault, ...bike.settings } : null);
+  hud.setCustomBikeInfo(bike ? { fileName: bike.fileName, isDefault: bike.isDefault, builtInStyle: bike.builtInStyle, ...bike.settings } : null);
   multiplayer.setProfile({ bike: activeBikeLabel() });
 }
 
 function persistActiveBikeSettings(bike: LoadedCustomBike) {
   if (bike.isDefault) {
-    saveDefaultBikeSettings(bike.settings);
+    saveDefaultBikeSettings(bike.settings, bike.builtInStyle ?? 'tues');
   } else {
     void updateStoredBikeSettings(bike.settings);
   }
@@ -1192,11 +1197,26 @@ function action(a: string, payload?: string) {
     hud.openBikePicker();
     return;
   }
+  if (a === 'set-bike-style' && (payload === 'tues' || payload === 'surron')) {
+    const style = payload as BuiltInBikeStyle;
+    saveSelectedBikeStyle(style);
+    void clearSavedCustomBike();
+    hud.notify(`<small>GARAGE</small>LOADING ${BUILTIN_BIKES[style].label}...`);
+    void loadBuiltInBike(style)
+      .then(bike => {
+        applyBikeState(bike);
+        hud.notify(`<small>GARAGE EQUIPPED</small>${BUILTIN_BIKES[style].label}`);
+      })
+      .catch(() => {
+        hud.notify(`<small>GARAGE ERROR</small>COULD NOT LOAD ${BUILTIN_BIKES[style].label}`);
+      });
+    return;
+  }
   if (a === 'flip-bike' && activeCustomBike) {
     activeCustomBike.settings.flipped = !activeCustomBike.settings.flipped;
     applyCustomBikeTransform(activeCustomBike.root, activeCustomBike.settings);
     persistActiveBikeSettings(activeCustomBike);
-    hud.setCustomBikeInfo({ fileName: activeCustomBike.fileName, isDefault: activeCustomBike.isDefault, ...activeCustomBike.settings });
+    hud.setCustomBikeInfo({ fileName: activeCustomBike.fileName, isDefault: activeCustomBike.isDefault, builtInStyle: activeCustomBike.builtInStyle, ...activeCustomBike.settings });
     hud.notify('<small>GARAGE UPDATED</small>BIKE FLIPPED 180°');
     return;
   }
@@ -1209,7 +1229,7 @@ function action(a: string, payload?: string) {
     );
     applyCustomBikeTransform(activeCustomBike.root, activeCustomBike.settings);
     persistActiveBikeSettings(activeCustomBike);
-    hud.setCustomBikeInfo({ fileName: activeCustomBike.fileName, isDefault: activeCustomBike.isDefault, ...activeCustomBike.settings });
+    hud.setCustomBikeInfo({ fileName: activeCustomBike.fileName, isDefault: activeCustomBike.isDefault, builtInStyle: activeCustomBike.builtInStyle, ...activeCustomBike.settings });
     return;
   }
   if (a === 'toggle-rider' && activeCustomBike) {
@@ -1219,12 +1239,13 @@ function action(a: string, payload?: string) {
     return;
   }
   if (a === 'reset-bike') {
+    const style = readSelectedBikeStyle();
     void clearSavedCustomBike();
-    saveDefaultBikeSettings({ flipped: false, scale: 1, hideRider: false });
-    void loadDefaultTuesBike()
+    saveDefaultBikeSettings({ flipped: false, scale: 1, hideRider: false }, style);
+    void loadBuiltInBike(style)
       .then(bike => {
         applyBikeState(bike);
-        hud.notify('<small>GARAGE RESET</small>YT TUES DH EQUIPPED');
+        hud.notify(`<small>GARAGE RESET</small>${BUILTIN_BIKES[style].label} EQUIPPED`);
       })
       .catch(() => {
         applyBikeState(null);
@@ -1351,15 +1372,17 @@ scene.add(markerGroup);
 
 let initialBikeResolved = false;
 async function loadInitialBike() {
+  const preferredStyle = readSelectedBikeStyle();
   try {
     const saved = await loadSavedCustomBike();
-    const bike = saved ?? await loadDefaultTuesBike();
+    const bike = saved ?? await loadBuiltInBike(preferredStyle);
     applyBikeState(bike);
     initialBikeResolved = true;
   } catch {
     setTimeout(() => {
       if (activeCustomBike || initialBikeResolved) return;
-      void loadDefaultTuesBike()
+      void loadBuiltInBike(preferredStyle)
+        .catch(() => loadDefaultTuesBike())
         .then(bike => {
           if (!activeCustomBike) {
             applyBikeState(bike);

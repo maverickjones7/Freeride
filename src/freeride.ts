@@ -407,12 +407,17 @@ export class FreerideSession {
           this.player.score += extra;
           e.score = base + extra;
         }
-        const matched = TRACKED_TRICKS.find(t => rawName.includes(t));
-        if (matched && !this.masteredTricks.has(matched)) {
-          this.masteredTricks.add(matched);
-          newTrickMastered = matched;
-          this.player.score += 150;
-          e.score = (e.score ?? base) + 150;
+        for (let ti = 0; ti < TRACKED_TRICKS.length; ti++) {
+          const t = TRACKED_TRICKS[ti];
+          const hit = t === '360 SPIN'
+            ? /(?:360|540|720|900|1080|\d{4,})\s*SPIN/.test(rawName) || rawName.includes('360 SPIN')
+            : rawName.includes(t);
+          if (hit && !this.masteredTricks.has(t)) {
+            this.masteredTricks.add(t);
+            newTrickMastered = t;
+            this.player.score += 150;
+            e.score = (e.score ?? base) + 150;
+          }
         }
       } else if (e.type === 'land' && e.quality) {
         this.lastLandingQuality = e.quality;

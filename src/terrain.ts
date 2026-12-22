@@ -2483,13 +2483,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const terrainMaterial = materialFactory(0xffffff, 'terrain');
   const maskSize = 2048, maskData = new Uint8Array(maskSize * maskSize);
   const texel = DOMAIN / maskSize;
-  const stampMaskCircle = (wx: number, wz: number, radiusM: number) => {
+  const stampMaskCircle = (wx: number, wz: number, radiusM: number, val = 255) => {
     const cx = (wx - MIN_X) / texel, cz = (wz - MIN_Z) / texel;
     const r = radiusM / texel;
     for (let iz = Math.floor(cz - r); iz <= Math.ceil(cz + r); iz++) {
       for (let ix = Math.floor(cx - r); ix <= Math.ceil(cx + r); ix++) {
         if (ix >= 0 && iz >= 0 && ix < maskSize && iz < maskSize && (ix - cx) ** 2 + (iz - cz) ** 2 < r * r) {
-          maskData[iz * maskSize + ix] = 255;
+          maskData[iz * maskSize + ix] = val;
         }
       }
     }
@@ -2498,6 +2498,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     for (let i = 0; i <= tr.count; i++) {
       const s = i * tr.ds;
       if (tr.isGap(s)) continue;
+      if (onRiverBridge(tr.centers[i].x, tr.centers[i].z)) continue;
       let skipCenterMask = false;
       for (let oi = 0; oi < tr.optFeatures.length; oi++) {
         const opt = tr.optFeatures[oi];
@@ -2505,12 +2506,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
         if (opt.kind === 'gap') {
           const lipS = opt.centerS - opt.gapLen * .5;
           if (s >= lipS - 3.0 && s <= lipS + opt.gapLen + 3.0) { skipCenterMask = true; break; }
-        } else if (opt.kind === 'drop') {
-          if (s >= opt.centerS - 2.0 && s <= opt.centerS + 5.5) { skipCenterMask = true; break; }
         }
       }
       if (skipCenterMask) continue;
-      stampMaskCircle(tr.centers[i].x, tr.centers[i].z, tr.width * .48);
+      stampMaskCircle(tr.centers[i].x, tr.centers[i].z, tr.width * .44);
     }
     for (const opt of tr.optFeatures) {
       const steps = Math.ceil((opt.halfSpan * 2) / 1.8);
@@ -2523,28 +2522,55 @@ export function createWorld(materialFactory: MaterialFactory): World {
         const rx = THREE.MathUtils.lerp(tr.rights[i0].x, tr.rights[i0 + 1].x, u);
         const rz = THREE.MathUtils.lerp(tr.rights[i0].z, tr.rights[i0 + 1].z, u);
         const bell = bLineBell(s, opt.centerS, opt.coreHalf, opt.halfSpan);
-        const throatR = bell < .42 ? 3.55 : 3.0;
         if (opt.hasBypass) {
           const lat = opt.bOffset * bell;
-          stampMaskCircle(cx + rx * lat, cz + rz * lat, throatR);
+          stampMaskCircle(cx + rx * lat, cz + rz * lat, 2.7);
         }
         if (opt.hardOnSide) {
           let skipSpurMask = false;
           if (opt.kind === 'gap') {
             const lipS = opt.centerS - opt.gapLen * .5;
             if (s >= lipS - 3.0 && s <= lipS + opt.gapLen + 3.0) skipSpurMask = true;
-          } else if (opt.kind === 'drop') {
-            if (s >= opt.centerS - 2.0 && s <= opt.centerS + 5.5) skipSpurMask = true;
           }
           if (!skipSpurMask) {
             const lat = opt.sideOffset * bell;
-            stampMaskCircle(cx + rx * lat, cz + rz * lat, bell < .42 ? 3.45 : 2.8);
+            stampMaskCircle(cx + rx * lat, cz + rz * lat, 2.5);
           }
         }
       }
     }
   }
+  // Explicitly clear maskData inside every ravine/gap pit so overlapping trails never punch sky holes into pits
+  for (const tr of trails) {
+    for (let i = 0; i <= tr.count; i++) {
+      const s = i * tr.ds;
+      if (tr.isGap(s)) {
+        stampMaskCircle(tr.centers[i].x, tr.centers[i].z, tr.width * .62, 0);
+      }
+    }
+    for (const opt of tr.optFeatures) {
+      if (opt.kind !== 'gap') continue;
+      const lipS = opt.centerS - opt.gapLen * .5;
+      const sStart = lipS + 1.5;
+      const sEnd = lipS + opt.gapLen - 1.5;
+      if (sEnd <= sStart) continue;
+      const steps = Math.max(4, Math.ceil((sEnd - sStart) / 1.5));
+      for (let si = 0; si <= steps; si++) {
+        const s = sStart + (si / steps) * (sEnd - sStart);
+        const f = THREE.MathUtils.clamp(s / tr.ds, 0, tr.count - 1);
+        const i0 = Math.floor(f), u = f - i0;
+        const cx = THREE.MathUtils.lerp(tr.centers[i0].x, tr.centers[i0 + 1].x, u);
+        const cz = THREE.MathUtils.lerp(tr.centers[i0].z, tr.centers[i0 + 1].z, u);
+        const rx = THREE.MathUtils.lerp(tr.rights[i0].x, tr.rights[i0 + 1].x, u);
+        const rz = THREE.MathUtils.lerp(tr.rights[i0].z, tr.rights[i0 + 1].z, u);
+        const lat = opt.hardOnSide ? opt.sideOffset * bLineBell(s, opt.centerS, opt.coreHalf, opt.halfSpan) : 0;
+        stampMaskCircle(cx + rx * lat, cz + rz * lat, opt.aHalfW + 2.4, 0);
+      }
+    }
+  }
   const trackMask = new THREE.DataTexture(maskData, maskSize, maskSize, THREE.RedFormat);
+  trackMask.magFilter = THREE.LinearFilter;
+  trackMask.minFilter = THREE.LinearFilter;
   trackMask.needsUpdate = true;
   if (terrainMaterial instanceof THREE.ShaderMaterial) {
     terrainMaterial.uniforms.uTrackMask.value = trackMask;
@@ -2561,7 +2587,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   ];
   type Ring = {
     mesh: THREE.Mesh; positions: Float32Array; colors: Float32Array; local: Float32Array;
-    spacing: number; cx: number; cz: number; target: THREE.BufferGeometry; heights: Float32Array;
+    level: number; spacing: number; cx: number; cz: number; target: THREE.BufferGeometry; heights: Float32Array;
   };
   const rings: Ring[] = [];
   for (let level = 0; level < 8; level++) {
@@ -2582,7 +2608,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
       }
     }
     for (let k = -half; k < half; k++) {
-      const depth = -Math.min(18, spacing * 2);
+      const depth = -Math.max(6, Math.min(36, spacing * 3));
       triangle(k, -half, k + 1, -half, k, -half, 0, 0, depth); triangle(k + 1, -half, k + 1, -half, k, -half, 0, depth, depth);
       triangle(k, half, k, half, k + 1, half, 0, depth, 0); triangle(k + 1, half, k, half, k + 1, half, 0, depth, depth);
       triangle(-half, k, -half, k, -half, k + 1, 0, depth, 0); triangle(-half, k + 1, -half, k, -half, k + 1, 0, depth, depth);
@@ -2598,7 +2624,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     group.add(mesh);
     rings.push({
       mesh, positions: pa, colors: ca, local: new Float32Array(locals),
-      spacing, cx: Infinity, cz: Infinity, target: geometry, heights: new Float32Array(65 * 65),
+      level, spacing, cx: Infinity, cz: Infinity, target: geometry, heights: new Float32Array(65 * 65),
     });
   }
 
@@ -2610,6 +2636,15 @@ export function createWorld(materialFactory: MaterialFactory): World {
     for (let gz = 0; gz < 65; gz++) {
       for (let gx = 0; gx < 65; gx++) {
         ring.heights[gz * 65 + gx] = baseTrailHeight(cx + (gx - 32) * ring.spacing, cz + (gz - 32) * ring.spacing);
+      }
+    }
+    // Stitch odd outer-boundary vertices to the linear midpoint of even neighbors to eliminate T-junction cracks with level + 1
+    if (ring.level < 7) {
+      for (let i = 1; i < 64; i += 2) {
+        ring.heights[i] = 0.5 * (ring.heights[i - 1] + ring.heights[i + 1]);
+        ring.heights[64 * 65 + i] = 0.5 * (ring.heights[64 * 65 + i - 1] + ring.heights[64 * 65 + i + 1]);
+        ring.heights[i * 65] = 0.5 * (ring.heights[(i - 1) * 65] + ring.heights[(i + 1) * 65]);
+        ring.heights[i * 65 + 64] = 0.5 * (ring.heights[(i - 1) * 65 + 64] + ring.heights[(i + 1) * 65 + 64]);
       }
     }
     for (let k = 0; k < p.length; k += 9) {
@@ -2635,6 +2670,24 @@ export function createWorld(materialFactory: MaterialFactory): World {
     ring.target.attributes.position.needsUpdate = true;
     ring.target.attributes.color.needsUpdate = true;
     ring.target.computeVertexNormals();
+    // Tilt skirt triangle normals upward so clipmap border skirts blend into terrain shading without harsh dark bands
+    const normAttr = ring.target.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (normAttr) {
+      const na = normAttr.array as Float32Array;
+      for (let k = 0; k < p.length; k += 9) {
+        const v0 = k / 3;
+        if (ring.local[v0 * 3 + 2] < 0 || ring.local[(v0 + 1) * 3 + 2] < 0 || ring.local[(v0 + 2) * 3 + 2] < 0) {
+          for (let j = 0; j < 3; j++) {
+            const o = (v0 + j) * 3;
+            const len = Math.hypot(na[o], 0.78, na[o + 2]) || 1;
+            na[o] /= len;
+            na[o + 1] = 0.78 / len;
+            na[o + 2] /= len;
+          }
+        }
+      }
+      normAttr.needsUpdate = true;
+    }
   }
   rings.forEach(r => { updateRing(r, 0, 0); r.mesh.geometry = r.target.clone(); });
   let clipX = 0, clipZ = 0, pendingX = 0, pendingZ = 0, pendingRing = -1;
@@ -2643,6 +2696,9 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const dirt = materialFactory(0xc69d65, 'dirt');
   const edge = materialFactory(0x8e9565, 'rock');
   const worn = materialFactory(0xd8b780, 'dirt');
+  edge.side = THREE.DoubleSide; edge.polygonOffset = true; edge.polygonOffsetFactor = -1; edge.polygonOffsetUnits = -2;
+  dirt.side = THREE.DoubleSide; dirt.polygonOffset = true; dirt.polygonOffsetFactor = -2; dirt.polygonOffsetUnits = -4;
+  worn.side = THREE.DoubleSide; worn.polygonOffset = true; worn.polygonOffsetFactor = -3; worn.polygonOffsetUnits = -6;
   const asphaltMat = materialFactory(0x222529, 'asphalt');
   const asphaltCenter = materialFactory(0x2d3237, 'asphalt');
   const dummy = new THREE.Object3D();
@@ -2656,8 +2712,6 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (opt.kind === 'gap') {
         const lipS = opt.centerS - opt.gapLen * .5;
         if (s > lipS && s < lipS + opt.gapLen && Math.abs(lat - targetLat) < opt.aHalfW + 3.0) return true;
-      } else if (opt.kind === 'drop') {
-        if (s > opt.centerS + .2 && s < opt.centerS + 3.6 && Math.abs(lat - targetLat) < opt.aHalfW + .4) return true;
       }
     }
     return false;
@@ -2721,6 +2775,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     geo.setIndex(indices);
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = mat === worn ? 3 : mat === dirt ? 2 : 1;
     mesh.name = `${tr.name} ribbon`;
     group.add(mesh);
   }
@@ -2774,6 +2829,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     geo.setIndex(indices);
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = mat === worn ? 3 : mat === dirt ? 2 : 1;
     mesh.name = `${tr.name} ${opt.kind} ${opt.hardOnSide ? 'spur' : 'bypass'}`;
     group.add(mesh);
   }
@@ -2782,18 +2838,18 @@ export function createWorld(materialFactory: MaterialFactory): World {
   trails.forEach((tr, trailIdx) => {
     const w = tr.width;
     const zLayer = trailIdx * .002;
-    buildTrailRibbon(tr, trailIdx, 0, w + 4.2, edge, .02 + zLayer, 3.2, 0);
-    buildTrailRibbon(tr, trailIdx, 0, w, dirt, .06 + zLayer, 2.5, 0);
-    buildTrailRibbon(tr, trailIdx, 0, Math.min(2.2, w * .34), worn, .095 + zLayer, 0, w * .22);
+    buildTrailRibbon(tr, trailIdx, 0, w + 4.2, edge, .03 + zLayer, 3.2, 0);
+    buildTrailRibbon(tr, trailIdx, 0, w, dirt, .08 + zLayer, 2.5, 0);
+    buildTrailRibbon(tr, trailIdx, 0, Math.min(2.2, w * .34), worn, .125 + zLayer, 0, w * .22);
     for (const opt of tr.optFeatures) {
       if (opt.hasBypass) {
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 9.2, edge, .022 + zLayer, false);
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 6.4, dirt, .062 + zLayer, false);
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 2.4, worn, .096 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 9.2, edge, .032 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 6.4, dirt, .082 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 2.4, worn, .126 + zLayer, false);
       } else if (opt.hardOnSide) {
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 8.6, edge, .022 + zLayer, true);
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 5.8, dirt, .062 + zLayer, true);
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 2.1, worn, .096 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 8.6, edge, .032 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 5.8, dirt, .082 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 2.1, worn, .126 + zLayer, true);
       }
     }
     for (let i = 0; i < tr.count; i += 8) {

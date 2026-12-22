@@ -46,7 +46,10 @@ export interface CustomBikeRig {
   riderZShift: number;
   flexCables: FlexCable[];
   paintableMaterials?: THREE.ShaderMaterial[];
+  fixedPegs?: boolean;
 }
+
+export type BuiltInBikeStyle = 'tues' | 'surron';
 
 export interface LoadedCustomBike {
   fileName: string;
@@ -54,6 +57,7 @@ export interface LoadedCustomBike {
   settings: CustomBikeSettings;
   rig?: CustomBikeRig | null;
   isDefault?: boolean;
+  builtInStyle?: BuiltInBikeStyle;
 }
 
 const DB_NAME = 'sunbreak-garage';
@@ -71,8 +75,21 @@ function getAppBaseUrl(): string {
     return document.baseURI;
   }
 }
-const DEFAULT_BIKE_URL = new URL(`${import.meta.env.BASE_URL}models/yt_tues.glb`, getAppBaseUrl()).href;
-const DEFAULT_BIKE_SETTINGS_KEY = 'sunbreak.defaultBikeSettings';
+export const BUILTIN_BIKES: Record<BuiltInBikeStyle, { relPath: string; label: string; fileName: string; settingsKey: string }> = {
+  tues: {
+    relPath: 'models/yt_tues.glb',
+    label: 'YT TUES DH',
+    fileName: 'YT TUES DH.glb',
+    settingsKey: 'sunbreak.defaultBikeSettings',
+  },
+  surron: {
+    relPath: 'models/surron.glb',
+    label: 'SUR-RON',
+    fileName: 'SUR-RON.glb',
+    settingsKey: 'sunbreak.surronBikeSettings',
+  },
+};
+const BIKE_STYLE_KEY = 'sunbreak.bikeStyle.v1';
 const TARGET_BIKE_LENGTH = 2.08;
 
 let wasmDracoLoader: DRACOLoader | null = null;
@@ -898,7 +915,178 @@ function buildRigFromNormalized(normalized: THREE.Group): CustomBikeRig | null {
   };
 }
 
-function normalizeModel(raw: THREE.Object3D): { mount: THREE.Group; rig: CustomBikeRig | null } {
+/**
+ * Build a clean articulated rig for the pre-split QEM Sur-Ron GLB (Frame / Forks / Wheel_F / Wheel_R).
+ * Uses exact measured axle centers, steering head rake, grip positions, and fixed footpegs
+ * without re-slicing the solid manifold geometry.
+ */
+function buildSurronRig(normalized: THREE.Group): CustomBikeRig {
+  normalized.updateMatrixWorld(true);
+  const frontWheelObj = findTopNamedNode(normalized, /wheel_?f/i);
+  const rearWheelObj = findTopNamedNode(normalized, /wheel_?r/i);
+  const forksObj = findTopNamedNode(normalized, /forks?/i);
+  const frameObj = findTopNamedNode(normalized, /frame/i);
+
+  // Move any stray rear mud-flap / guard triangles (r > 0.362 in the front-top quadrant) off Wheel_R back onto Frame
+  // so they never spin around the rear wheel or poke out past the tire tread.
+  if (rearWheelObj && frameObj) {
+    normalized.updateMatrixWorld(true);
+    const rwMeshes: THREE.Mesh[] = [];
+    rearWheelObj.traverse(obj => {
+      if (obj instanceof THREE.Mesh && obj.name !== 'ink hull') rwMeshes.push(obj);
+    });
+    const rCenterApprox = new THREE.Vector3(0, 0.368, 0.686);
+    for (const srcMesh of rwMeshes) {
+      const data = extractWorldTriangles(srcMesh);
+      if (!data) continue;
+      const keepTris: number[] = [];
+      const moveTris: number[] = [];
+      for (let t = 0; t < data.triCount; t++) {
+        let maxR = 0;
+        let avgY = 0;
+        let avgZ = 0;
+        for (let k = 0; k < 3; k++) {
+          const vi = data.idxAttr ? data.idxAttr.getX(t * 3 + k) : t * 3 + k;
+          const wy = data.worldPts[vi * 3 + 1];
+          const wz = data.worldPts[vi * 3 + 2];
+          avgY += wy;
+          avgZ += wz;
+          const r = Math.hypot(wy - rCenterApprox.y, wz - rCenterApprox.z);
+          if (r > maxR) maxR = r;
+        }
+        avgY /= 3;
+        avgZ /= 3;
+        if (maxR > 0.362 && avgY > 0.51 && avgY < 0.67 && avgZ < 0.47) {
+          moveTris.push(t);
+        } else {
+          keepTris.push(t);
+        }
+      }
+      if (moveTris.length > 0 && keepTris.length > 0) {
+        attachTriSubset(data, keepTris, normalized, rearWheelObj, 'tire');
+        attachTriSubset(data, moveTris, normalized, frameObj, 'mudflap');
+        srcMesh.parent?.remove(srcMesh);
+      }
+    }
+  }
+
+  const frontCenter = new THREE.Vector3(0, 0.355, -0.701);
+  const rearCenter = new THREE.Vector3(0, 0.360, 0.684);
+  let wheelRadius = 0.358;
+  let frontWheelPivot: THREE.Object3D | null = null;
+  let rearWheelPivot: THREE.Object3D | null = null;
+
+  if (frontWheelObj) {
+    const fBox = new THREE.Box3().setFromObject(frontWheelObj);
+    const fSize = new THREE.Vector3();
+    fBox.getCenter(frontCenter);
+    fBox.getSize(fSize);
+    wheelRadius = Math.max(fSize.y, fSize.z) * 0.5;
+    frontWheelPivot = new THREE.Group();
+    frontWheelPivot.name = 'Rig Front Wheel Pivot';
+    frontWheelPivot.position.copy(frontCenter);
+    normalized.add(frontWheelPivot);
+    frontWheelPivot.updateMatrixWorld(true);
+    frontWheelPivot.attach(frontWheelObj);
+  }
+
+  if (rearWheelObj) {
+    const rBox = new THREE.Box3().setFromObject(rearWheelObj);
+    const rSize = new THREE.Vector3();
+    rBox.getCenter(rearCenter);
+    rBox.getSize(rSize);
+    if (!frontWheelObj) wheelRadius = Math.max(rSize.y, rSize.z) * 0.5;
+    rearWheelPivot = new THREE.Group();
+    rearWheelPivot.name = 'Rig Rear Wheel Pivot';
+    rearWheelPivot.position.copy(rearCenter);
+    normalized.add(rearWheelPivot);
+    rearWheelPivot.updateMatrixWorld(true);
+    rearWheelPivot.attach(rearWheelObj);
+  }
+
+  // Exact Sur-Ron steering head centerline & ~23.3° rake
+  const headPivotPos = new THREE.Vector3(0, 1.045, -0.355);
+  const steerTilt = 0.406;
+  let steerPivot: THREE.Object3D | null = null;
+  if (forksObj || frontWheelPivot) {
+    const steerAxis = new THREE.Group();
+    steerAxis.name = 'Rig Steer Axis';
+    steerAxis.position.copy(headPivotPos);
+    steerAxis.rotation.x = steerTilt;
+    normalized.add(steerAxis);
+
+    const steerTurn = new THREE.Group();
+    steerTurn.name = 'Rig Steer Turn';
+    steerAxis.add(steerTurn);
+    normalized.updateMatrixWorld(true);
+
+    if (forksObj) steerTurn.attach(forksObj);
+    if (frontWheelPivot) steerTurn.attach(frontWheelPivot);
+    steerPivot = steerTurn;
+  }
+
+  // Measure actual outer rubber grip tubes (not inner brake master cylinders / levers)
+  let leftGripLocal = new THREE.Vector3(-0.495, 1.264, -0.260);
+  let rightGripLocal = new THREE.Vector3(0.495, 1.264, -0.260);
+  if (forksObj) {
+    normalized.updateMatrixWorld(true);
+    const leftPt = new THREE.Vector3();
+    const rightPt = new THREE.Vector3();
+    let lCnt = 0;
+    let rCnt = 0;
+    const p = new THREE.Vector3();
+    forksObj.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh) || obj.name === 'ink hull') return;
+      const pos = obj.geometry.getAttribute('position');
+      if (!pos) return;
+      for (let i = 0; i < pos.count; i++) {
+        p.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+        if (p.y > 1.22 && Math.abs(p.x) > 0.44 && p.z > -0.32) {
+          if (p.x < 0) { leftPt.add(p); lCnt++; }
+          else { rightPt.add(p); rCnt++; }
+        }
+      }
+    });
+    if (lCnt > 0 && rCnt > 0) {
+      const lx = THREE.MathUtils.clamp((Math.abs(leftPt.x / lCnt) + Math.abs(rightPt.x / rCnt)) * 0.5, 0.46, 0.52);
+      const gy = (leftPt.y / lCnt + rightPt.y / rCnt) * 0.5;
+      const gz = (leftPt.z / lCnt + rightPt.z / rCnt) * 0.5;
+      leftGripLocal.set(-lx, gy, gz);
+      rightGripLocal.set(lx, gy, gz);
+    }
+  }
+
+  const crankCenterLocal = new THREE.Vector3(0, 0.39, 0.14);
+  const riderZShift = THREE.MathUtils.clamp((leftGripLocal.z + 0.405) * 0.85, -0.1, 0.16);
+
+  return {
+    frontWheelPivot,
+    rearWheelPivot,
+    steerPivot,
+    frontLowersPivot: null,
+    rearSwingarmPivot: null,
+    rockerPivot: null,
+    rearShockSlidePivot: null,
+    chainPivot: null,
+    rearSwingarmArm: 0.48,
+    shockSlideDir: new THREE.Vector3(0, 0.9, -0.44).normalize(),
+    frontWheelZ: frontCenter.z,
+    rearWheelZ: rearCenter.z,
+    wheelRadius: Math.max(0.28, wheelRadius),
+    steerTilt,
+    headPivotPos,
+    leftGripLocal,
+    rightGripLocal,
+    crankCenterLocal,
+    riderZShift,
+    flexCables: [],
+    paintableMaterials: [], // Keep Sur-Ron stealth jet-black regardless of rider colorway
+    fixedPegs: true,
+  };
+}
+
+function normalizeModel(raw: THREE.Object3D, fileName = ''): { mount: THREE.Group; rig: CustomBikeRig | null } {
+  const isSurron = /sur-?ron/i.test(fileName);
   raw.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(raw);
   if (box.isEmpty()) {
@@ -959,18 +1147,27 @@ function normalizeModel(raw: THREE.Object3D): { mount: THREE.Group; rig: CustomB
       }
     }
 
-    const isPaintablePart = /(frame|paint|body|tank|fender|chassis)/i.test(obj.name);
+    const isPaintablePart = !isSurron && /(frame|paint|body|tank|fender|chassis)/i.test(obj.name);
     if (Array.isArray(obj.material)) {
       obj.userData.sourceMatName = obj.material[0]?.name ?? '';
       obj.material = obj.material.map(subMat => {
-        const key = `${subMat.uuid}:${obj.geometry.hasAttribute('color')}`;
+        const key = `${subMat.uuid}:${obj.geometry.hasAttribute('color')}:${isSurron ? obj.name : ''}`;
         let cel = materialCache.get(key);
         if (!cel) {
-          cel = convertToCelMaterial(obj, subMat);
+          if (isSurron) {
+            const isWheel = /wheel/i.test(obj.name);
+            cel = createTexturedMaterial(isWheel ? 0x101318 : 0x16191e, null, 'rubber', false, true);
+            if (cel.uniforms.uReflect) cel.uniforms.uReflect.value = 0.0;
+            if (cel.uniforms.uRim) cel.uniforms.uRim.value = 0.03;
+            if (cel.uniforms.uSpec) cel.uniforms.uSpec.value = 0.0;
+            if (cel.uniforms.uHatch) cel.uniforms.uHatch.value = 0.0;
+          } else {
+            cel = convertToCelMaterial(obj, subMat);
+          }
           materialCache.set(key, cel);
         }
         const matLabel = `${obj.name} ${subMat.name ?? ''}`;
-        if ((isPaintablePart || /(paint|frame|primary|accent)/i.test(matLabel)) && !/(tire|rubber|rotor|disc|spoke|chain|line|saddle)/i.test(matLabel) && cel.uniforms.uHasMap.value < 0.5) {
+        if (!isSurron && (isPaintablePart || /(paint|frame|primary|accent)/i.test(matLabel)) && !/(tire|rubber|rotor|disc|spoke|chain|line|saddle)/i.test(matLabel) && cel.uniforms.uHasMap.value < 0.5) {
           paintableSet.add(cel);
         }
         return cel;
@@ -978,37 +1175,52 @@ function normalizeModel(raw: THREE.Object3D): { mount: THREE.Group; rig: CustomB
     } else {
       const src = obj.material;
       obj.userData.sourceMatName = src?.name ?? '';
-      const key = `${src?.uuid ?? 'none'}:${obj.geometry.hasAttribute('color')}`;
+      const key = `${src?.uuid ?? 'none'}:${obj.geometry.hasAttribute('color')}:${isSurron ? obj.name : ''}`;
       let cel = materialCache.get(key);
       if (!cel) {
-        cel = convertToCelMaterial(obj, src);
+        if (isSurron) {
+          const isWheel = /wheel/i.test(obj.name);
+          cel = createTexturedMaterial(isWheel ? 0x101318 : 0x16191e, null, 'rubber', false, true);
+          if (cel.uniforms.uReflect) cel.uniforms.uReflect.value = 0.0;
+          if (cel.uniforms.uRim) cel.uniforms.uRim.value = 0.03;
+          if (cel.uniforms.uSpec) cel.uniforms.uSpec.value = 0.0;
+          if (cel.uniforms.uHatch) cel.uniforms.uHatch.value = 0.0;
+        } else {
+          cel = convertToCelMaterial(obj, src);
+        }
         materialCache.set(key, cel);
       }
       const matLabel = `${obj.name} ${src?.name ?? ''}`;
-      if ((isPaintablePart || /(paint|frame|primary|accent)/i.test(matLabel)) && !/(tire|rubber|rotor|disc|spoke|chain|line|saddle)/i.test(matLabel) && cel.uniforms.uHasMap.value < 0.5) {
+      if (!isSurron && (isPaintablePart || /(paint|frame|primary|accent)/i.test(matLabel)) && !/(tire|rubber|rotor|disc|spoke|chain|line|saddle)/i.test(matLabel) && cel.uniforms.uHasMap.value < 0.5) {
         paintableSet.add(cel);
       }
       obj.material = cel;
     }
+    if (isSurron) {
+      obj.frustumCulled = false;
+    }
   }
 
-  const rig = buildRigFromNormalized(normalized);
-  if (rig) {
+  const rig = isSurron ? buildSurronRig(normalized) : buildRigFromNormalized(normalized);
+  if (rig && !isSurron) {
     rig.paintableMaterials = Array.from(paintableSet);
   }
 
   // Add cel ink outlines after rigging so separated suspension parts keep attached hulls
-  const riggedMeshes: THREE.Mesh[] = [];
-  normalized.traverse(obj => {
-    if (obj instanceof THREE.Mesh && obj.geometry && obj.name !== 'ink hull') {
-      riggedMeshes.push(obj);
-    }
-  });
-  for (const obj of riggedMeshes) {
-    const posAttr = obj.geometry.getAttribute('position');
-    const skipOutline = /wheel|tire|drivetrain|chain|brake|line/i.test(obj.name);
-    if (!skipOutline && posAttr && posAttr.count > 0 && posAttr.count < 24000) {
-      addOutline(obj, 0.75);
+  // Skip inverted-hull outlines on Sur-Ron's dense 68k manifold; Sobel creases keep lines crisp without spoke spikes
+  if (!isSurron) {
+    const riggedMeshes: THREE.Mesh[] = [];
+    normalized.traverse(obj => {
+      if (obj instanceof THREE.Mesh && obj.geometry && obj.name !== 'ink hull') {
+        riggedMeshes.push(obj);
+      }
+    });
+    for (const obj of riggedMeshes) {
+      const posAttr = obj.geometry.getAttribute('position');
+      const skipOutline = /wheel|tire|drivetrain|chain|brake|line/i.test(obj.name);
+      if (!skipOutline && posAttr && posAttr.count > 0 && posAttr.count < 24000) {
+        addOutline(obj, 0.75);
+      }
     }
   }
 
@@ -1056,7 +1268,7 @@ export async function parseBikeModelBuffer(
     throw new Error('Unsupported format. Please drop a .glb, .gltf, .obj, or .fbx file.');
   }
 
-  return normalizeModel(rawObject);
+  return normalizeModel(rawObject, fileName);
 }
 
 function clampBikeScale(scale: unknown): number {
@@ -1065,10 +1277,27 @@ function clampBikeScale(scale: unknown): number {
     : 1;
 }
 
-function readDefaultBikeSettings(): CustomBikeSettings {
+export function readSelectedBikeStyle(): BuiltInBikeStyle {
+  try {
+    const raw = localStorage.getItem(BIKE_STYLE_KEY);
+    return raw === 'surron' ? 'surron' : 'tues';
+  } catch {
+    return 'tues';
+  }
+}
+
+export function saveSelectedBikeStyle(style: BuiltInBikeStyle): void {
+  try {
+    localStorage.setItem(BIKE_STYLE_KEY, style);
+  } catch {
+    // Ignore storage failures safely.
+  }
+}
+
+function readDefaultBikeSettings(style: BuiltInBikeStyle = 'tues'): CustomBikeSettings {
   const defaults: CustomBikeSettings = { flipped: false, scale: 1, hideRider: false };
   try {
-    const raw = localStorage.getItem(DEFAULT_BIKE_SETTINGS_KEY);
+    const raw = localStorage.getItem(BUILTIN_BIKES[style].settingsKey);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<CustomBikeSettings>;
     return {
@@ -1081,9 +1310,9 @@ function readDefaultBikeSettings(): CustomBikeSettings {
   }
 }
 
-export function saveDefaultBikeSettings(settings: CustomBikeSettings): void {
+export function saveDefaultBikeSettings(settings: CustomBikeSettings, style: BuiltInBikeStyle = 'tues'): void {
   try {
-    localStorage.setItem(DEFAULT_BIKE_SETTINGS_KEY, JSON.stringify({
+    localStorage.setItem(BUILTIN_BIKES[style].settingsKey, JSON.stringify({
       flipped: Boolean(settings.flipped),
       scale: clampBikeScale(settings.scale),
       hideRider: Boolean(settings.hideRider),
@@ -1093,13 +1322,15 @@ export function saveDefaultBikeSettings(settings: CustomBikeSettings): void {
   }
 }
 
-async function fetchDefaultBikeBuffer(): Promise<ArrayBuffer> {
-  const candidates = Array.from(new Set([DEFAULT_BIKE_URL, 'models/yt_tues.glb', './models/yt_tues.glb']));
+async function fetchBuiltInBikeBuffer(style: BuiltInBikeStyle): Promise<ArrayBuffer> {
+  const rel = BUILTIN_BIKES[style].relPath;
+  const fullUrl = new URL(`${import.meta.env.BASE_URL}${rel}`, getAppBaseUrl()).href;
+  const candidates = Array.from(new Set([fullUrl, rel, `./${rel}`]));
   let lastError: unknown = null;
   for (const url of candidates) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res = await fetch(url, attempt === 0 ? undefined : { cache: 'reload' });
+        const res = await fetch(url, { cache: attempt === 0 ? 'no-cache' : 'reload' });
         if (!res.ok) throw new Error(`Unable to fetch ${url} (${res.status})`);
         const buffer = await res.arrayBuffer();
         if (buffer.byteLength > 0) return buffer;
@@ -1109,21 +1340,27 @@ async function fetchDefaultBikeBuffer(): Promise<ArrayBuffer> {
       }
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Unable to fetch default bike model');
+  throw lastError instanceof Error ? lastError : new Error(`Unable to fetch ${BUILTIN_BIKES[style].label} model`);
 }
 
-export async function loadDefaultTuesBike(): Promise<LoadedCustomBike> {
-  const buffer = await fetchDefaultBikeBuffer();
-  const { mount, rig } = await parseBikeModelBuffer('YT TUES DH.glb', buffer);
-  const settings = readDefaultBikeSettings();
+export async function loadBuiltInBike(style: BuiltInBikeStyle): Promise<LoadedCustomBike> {
+  const meta = BUILTIN_BIKES[style];
+  const buffer = await fetchBuiltInBikeBuffer(style);
+  const { mount, rig } = await parseBikeModelBuffer(meta.fileName, buffer);
+  const settings = readDefaultBikeSettings(style);
   applyCustomBikeTransform(mount, settings);
   return {
-    fileName: 'YT TUES DH.glb',
+    fileName: meta.fileName,
     root: mount,
     settings,
     rig,
     isDefault: true,
+    builtInStyle: style,
   };
+}
+
+export async function loadDefaultTuesBike(): Promise<LoadedCustomBike> {
+  return loadBuiltInBike('tues');
 }
 
 export async function loadBikeFromFile(file: File): Promise<LoadedCustomBike> {

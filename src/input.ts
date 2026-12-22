@@ -96,7 +96,7 @@ export class Controls {
       hop: false,
       boost: k.has('ShiftLeft') || k.has('ShiftRight') || v.boost,
       manual: k.has('KeyC') || v.manual,
-      trick: [1, 2, 3, 4, 5, 6, 7].find(n => k.has(`Digit${n}`)) || this.virtualTrick,
+      trick: [1, 2, 3, 4, 5, 6, 7, 8, 9].find(n => k.has(`Digit${n}`)) || (k.has('Digit0') ? 10 : this.virtualTrick),
     };
   }
 }

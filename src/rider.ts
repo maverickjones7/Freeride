@@ -929,16 +929,20 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
       const c = legCompression, landing = spineCompression;
       const fc = state.frontCompression, rc = state.rearCompression;
       const pose = state.airborne ? Math.sin(state.trickRotation * .5) : 0;
-      const superman = state.trick === 'SUPERMAN' ? pose : 0;
-      const tuck = state.trick === 'BACKFLIP' || state.trick === 'FRONTFLIP' ? pose : 0;
-      const tail = state.trick === 'TAILWHIP' ? Math.sin(state.trickRotation) * .48 : 0;
+      const superman = state.trick.includes('SUPERMAN') ? pose : 0;
+      const flipping = state.airborne && (state.trick.includes('BACKFLIP') || state.trick.includes('FRONTFLIP'));
+      const tuck = flipping ? Math.max(pose, .72) : 0;
+      const tail = state.trick.includes('TAILWHIP') ? Math.sin(state.trickRotation) * .48 : 0;
+      const barspin = state.trick.includes('BARSPIN') ? state.trickRotation : 0;
+      const noHander = state.trick.includes('NO HANDER') ? pose : 0;
+      const nacNac = state.trick.includes('NAC-NAC') ? pose : 0;
 
       const bikeYaw = tail + state.whip;
       bike.rotation.set(0, bikeYaw, -state.whip * .28, 'YXZ');
       bike.position.y = 0;
 
       // Steering rotation runs strictly around the 63° head tube steerer axis
-      const steerYaw = -state.steerAngle + (state.trick === 'X-UP' ? pose * 1.6 : 0);
+      const steerYaw = -state.steerAngle + (state.trick.includes('X-UP') ? pose * 1.6 : 0) + barspin;
       steering.rotation.y = steerYaw;
 
       // Wheel rotation: wheels spin strictly on local X -> zero wobble
@@ -956,10 +960,11 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
         if (customRig.frontWheelPivot) customRig.frontWheelPivot.rotation.x = wheelAngle;
         if (customRig.rearWheelPivot) customRig.rearWheelPivot.rotation.x = wheelAngle;
 
-        // Real 200mm front fork & 175mm rear swingarm travel with tire-grounded chassis heave & pitch
-        const forkStroke = customRig.frontLowersPivot ? fc * .20 : fc * .10;
-        const fLift = forkStroke * Math.cos(customRig.steerTilt);
-        const rLift = rc * .175;
+        // Real 200mm front fork & 175mm rear swingarm travel with tire-grounded chassis heave & pitch.
+        // Only drop the chassis along wheels whose pivots actually articulate upward; otherwise tires sink underground.
+        const forkStroke = customRig.frontLowersPivot ? fc * .20 : 0;
+        const fLift = customRig.frontLowersPivot ? forkStroke * Math.cos(customRig.steerTilt) : 0;
+        const rLift = customRig.rearSwingarmPivot ? rc * .175 : 0;
         const fz = customRig.frontWheelZ;
         const rz = customRig.rearWheelZ;
         const wb = Math.max(.6, rz - fz);
@@ -1056,12 +1061,17 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
 
       const cCenter = customRig ? customRig.crankCenterLocal : crankCenter;
       const zShift = customRig ? customRig.riderZShift * mountScale : 0;
-      const crankRadius = customRig ? .115 : .145;
+      const fixedPegs = Boolean(customRig?.fixedPegs);
+      const crankRadius = fixedPegs ? 0 : customRig ? .115 : .145;
 
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1;
         const angle = state.cadence + i * Math.PI;
-        end.set(side * .15, cCenter.y + Math.sin(angle) * crankRadius, cCenter.z + Math.cos(angle) * crankRadius);
+        end.set(
+          side * (fixedPegs ? .162 : .15),
+          cCenter.y + Math.sin(angle) * crankRadius,
+          cCenter.z + Math.cos(angle) * crankRadius,
+        );
         if (customRig) {
           end.multiplyScalar(mountScale);
         } else {
@@ -1069,7 +1079,7 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
           placeBone(crankArms[i], v(side * .105, cCenter.y, cCenter.z), end);
         }
         localFeet[i].copy(end)
-          .add(v(0, .062, -.035))
+          .add(v(0, fixedPegs ? .038 : .062, fixedPegs ? -.012 : -.035))
           .applyAxisAngle(X, activeChassisPitch);
         localFeet[i].y += activeChassisDropY;
         localFeet[i].applyEuler(bike.rotation);
@@ -1127,6 +1137,11 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
             .applyEuler(bike.rotation);
         }
         end.y += activeChassisDropY + bike.position.y;
+        if (noHander > 0) {
+          end.x += side * .18 * noHander;
+          end.y += .26 * noHander;
+          end.z += .18 * noHander;
+        }
         a.copy(shoulderCenter).add(v(side * .195, -.025, .015));
         l.shoulder.position.copy(a);
         pole.set(side * .49, 1.30 - landing * .18 + activeChassisDropY * .20, .02 + zShift);
@@ -1138,6 +1153,11 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
 
         a.copy(hip).add(v(side * .13, -.02, 0));
         end.copy(localFeet[i]);
+        if (nacNac > 0 && side > 0) {
+          end.x -= .32 * nacNac;
+          end.y += .20 * nacNac;
+          end.z += .58 * nacNac;
+        }
         pole.set(side * (.26 + pose * .065), .78 - c * .12 + activeChassisDropY * .25, -.34 + zShift * .6 - superman * .15);
         solveJoint(a, end, pole, .47, .46, joint);
         placeBone(l.thigh, a, joint);
