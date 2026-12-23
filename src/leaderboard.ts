@@ -416,7 +416,7 @@ function clampRunPayload(input: Omit<LeaderboardEntry, 'id' | 'createdAt' | 'upd
   const dailyBadgeDay = sanitizeBadgeDay(input.dailyBadgeDay);
   return {
     riderName,
-    score: Math.min(1000000, Math.max(0, Math.round(input.score))),
+    score: Math.min(1000000000, Math.max(0, Math.round(input.score))),
     bestAirM: Math.min(500, Math.max(0, Number(input.bestAirM.toFixed(1)))),
     topSpeedKmh: Math.min(300, Math.max(0, Math.round(input.topSpeedKmh))),
     distanceKm: Math.min(500, Math.max(0, Number(input.distanceKm.toFixed(2)))),

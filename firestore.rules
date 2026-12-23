@@ -46,7 +46,7 @@ service cloud.firestore {
         && data.riderName.matches('^[A-Za-z0-9 _\\-.]+$')
         && data.score is int
         && data.score >= 0
-        && data.score <= 1000000
+        && data.score <= 1000000000
         && data.bestAirM is number
         && data.bestAirM >= 0
         && data.bestAirM <= 500
@@ -181,7 +181,7 @@ service cloud.firestore {
         && data.distanceKm <= 500
         && data.stylePoints is int
         && data.stylePoints >= 0
-        && data.stylePoints <= 1000000
+        && data.stylePoints <= 1000000000
         && data.speedKmh is int
         && data.speedKmh >= 0
         && data.speedKmh <= 300

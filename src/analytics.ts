@@ -333,7 +333,7 @@ export class AnalyticsEngine {
       deviceTag,
       rideSeconds: Math.min(86400, Math.max(0, Number((opts?.rideSeconds ?? 0).toFixed(1)))),
       distanceKm: Math.min(500, Math.max(0, Number((opts?.distanceKm ?? 0).toFixed(3)))),
-      stylePoints: Math.min(1000000, Math.max(0, Math.round(opts?.stylePoints ?? 0))),
+      stylePoints: Math.min(1000000000, Math.max(0, Math.round(opts?.stylePoints ?? 0))),
       speedKmh: Math.min(300, Math.max(0, Math.round(opts?.speedKmh ?? 0))),
       airHeightM: Math.min(500, Math.max(0, Number((opts?.airHeightM ?? 0).toFixed(1)))),
       fps: Math.min(240, Math.max(0, Math.round(opts?.fps ?? 0))),

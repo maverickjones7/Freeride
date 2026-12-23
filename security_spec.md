@@ -11,7 +11,7 @@
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must All Be Denied)
 1. **Ghost Field Shadow Create (Leaderboard)**: `{ ...validRun, isAdmin: true }` -> Rejected by `data.keys().hasOnly(...)`.
 2. **Client-Spoofed Timestamp (Leaderboard)**: `{ ...validRun, createdAt: "2020-01-01T00:00:00Z" }` -> Rejected by `data.createdAt == request.time`.
-3. **Impossible Score Overflow (Leaderboard)**: `{ ...validRun, score: 999999999 }` -> Rejected by `data.score <= 1000000`.
+3. **Impossible Score Overflow (Leaderboard)**: `{ ...validRun, score: 999999999999 }` -> Rejected by `data.score <= 1000000000`.
 4. **Negative Air/Distance Injection (Leaderboard)**: `{ ...validRun, bestAirM: -12, distanceKm: -5 }` -> Rejected by `>= 0` range checks.
 5. **Oversized Rider Name String (Leaderboard)**: `{ ...validRun, riderName: "A".repeat(200) }` -> Rejected by `riderName.size() <= 18`.
 6. **HTML/XSS Rider Name Pattern (Leaderboard)**: `{ ...validRun, riderName: "<script>alert(1)</script>" }` -> Rejected by `riderName.matches('^[A-Za-z0-9 _\\-.]+$')`.
