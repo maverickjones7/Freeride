@@ -913,7 +913,7 @@ export function createRider(materialFactory: MaterialFactory, color: number): Ri
     setColorway,
     update(state: RiderState, dt: number, time: number) {
       group.position.copy(state.position);
-      group.position.y += .03;
+      group.position.y += .065;
       group.rotation.set(state.pitch, state.yaw, state.roll, 'YXZ');
 
       legCompression = THREE.MathUtils.damp(legCompression, state.compression, 13, dt);

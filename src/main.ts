@@ -1666,7 +1666,7 @@ function render(dt: number, draw = true) {
   const hF = world.height(displayRider.position.x + fwdX * .69, displayRider.position.z + fwdZ * .69);
   const hR = world.height(displayRider.position.x - fwdX * .69, displayRider.position.z - fwdZ * .69);
   const slopePitch = Math.atan2(hF - hR, 1.38);
-  shadowMesh.position.set(displayRider.position.x, groundY + .125, displayRider.position.z);
+  shadowMesh.position.set(displayRider.position.x, groundY + .078, displayRider.position.z);
   shadowMesh.rotation.set(slopePitch, displayRider.yaw, 0, 'YXZ');
   const shadowScale = displayRider.y > 8 ? 0 : Math.max(.35, 1 - displayRider.y * .1);
   shadowMesh.scale.set(.45 * shadowScale, 1, 1.05 * shadowScale);

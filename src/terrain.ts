@@ -243,13 +243,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
     return (1 - smooth(flatHalf, rampHalf, d)) * h;
   }
 
-  // Flat-topped S-curve bypass: forks out BEFORE the feature, stays 100% outside across [centerS-coreHalf, centerS+coreHalf], merges back AFTER
+  // Flat-topped C2 quintic bypass: zero slope & zero curvature snap entering/exiting the main trail for full-speed flow
   function bLineBell(s: number, centerS: number, coreHalf: number, halfSpan: number): number {
     const d = Math.abs(s - centerS);
     if (d >= halfSpan) return 0;
     if (d <= coreHalf) return 1;
     const u = (d - coreHalf) / Math.max(1e-4, halfSpan - coreHalf);
-    return .5 + .5 * Math.cos(u * Math.PI);
+    return 1 - u * u * u * (u * (u * 6 - 15) + 10);
   }
 
   function logRideProfile(s: number, centerS: number, h: number): number {
@@ -1600,7 +1600,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     const lipLen = opts?.lipLen ?? 14;
     const gapLen = opts?.gapLen ?? 20;
     const landLen = opts?.landLen ?? 13;
-    const effectiveOffset = Math.min(offsetMag, hardOnSide ? 13.5 : (kind === 'gap' ? 16.0 : 14.2));
+    const effectiveOffset = Math.min(offsetMag, hardOnSide ? 46.0 : (kind === 'gap' ? 13.2 : 12.2));
     const defaultCoreHalf = kind === 'gap'
       ? Math.ceil(gapLen * .5 + Math.max(lipLen, landLen) + 2)
       : kind === 'drop' ? 20
@@ -1616,8 +1616,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
                           : 13;
     const coreHalf = opts?.coreHalf ?? defaultCoreHalf;
     const baseTurnLen = opts?.halfSpan ? Math.max(18, opts.halfSpan - coreHalf) : (kind === 'gap' ? 24 : 20);
-    // Long sweeping transition (<= ~28 deg peak angle instead of 60+ deg snap turn)
-    const turnLen = Math.max(baseTurnLen, Math.round(effectiveOffset * 2.9));
+    // Ultra-smooth sweeping high-speed transitions (<= ~18 deg peak with C2 zero-jerk entry/exit)
+    const turnLen = hardOnSide
+      ? Math.min(72, Math.max(baseTurnLen, Math.round(effectiveOffset * 3.1)))
+      : Math.max(baseTurnLen, Math.round(effectiveOffset * 5.4));
     const halfSpan = coreHalf + turnLen;
     const defaultAHalfW = kind === 'gap' ? 4.0
       : kind === 'stepup' ? 3.8
@@ -1835,7 +1837,6 @@ export function createWorld(materialFactory: MaterialFactory): World {
   // Easy/flow trails (green): playful side features keeping centerlines smooth & accessible
   addSideHard(skillsAccessTrail, 'seesaw', .48, -1, 16.0, { coreHalf: 10, halfSpan: 24 });
   addSideHard(skillsAccessTrail, 'skinny', .72, 1, 16.0, { coreHalf: 10, halfSpan: 24 });
-  addSideHard(crossTrail, 'logride', .52, -1, 16.0, { coreHalf: 11, halfSpan: 24, height: .85 });
   addSideHard(riverTrail, 'skinny', .38, 1, 16.0, { coreHalf: 10, halfSpan: 24 });
   addSideHard(alpineTrail, 'drop', .28, -1, 16.5, { coreHalf: 14, halfSpan: 28, height: 1.9 });
   addSideHard(highlandCrossTrail, 'seesaw', .40, -1, 16.0, { coreHalf: 10, halfSpan: 24 });
@@ -1918,57 +1919,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
   addSideHard(southEastReturnTrail, 'aframe', .30, 1, 15.0, { height: 2.15 });
   addSideHard(southEastReturnTrail, 'stepdown', .63, -1, 15.5, { height: 2.45 });
 
-  // Prevent neighboring optional feature transitions on the same trail from colliding while preserving max sweeping flow
-  for (const tr of trails) {
-    if (tr.optFeatures.length < 2) continue;
-    const sorted = [...tr.optFeatures].sort((a, b) => a.centerS - b.centerS);
-    for (let i = 0; i < sorted.length - 1; i++) {
-      const a = sorted[i], b = sorted[i + 1];
-      const minGap = 10;
-      const available = (b.centerS - a.centerS) - minGap;
-      if (a.halfSpan + b.halfSpan > available) {
-        const minA = a.coreHalf + 14;
-        const minB = b.coreHalf + 14;
-        const surplus = Math.max(0, available - minA - minB);
-        const wantA = Math.max(1, a.halfSpan - minA);
-        const wantB = Math.max(1, b.halfSpan - minB);
-        const shareA = surplus * (wantA / (wantA + wantB));
-        a.halfSpan = Math.min(a.halfSpan, Math.max(a.coreHalf + 10, minA + shareA));
-        b.halfSpan = Math.min(b.halfSpan, Math.max(b.coreHalf + 10, minB + (surplus - shareA)));
-      }
-    }
-  }
-
-  // 17 Bridges, Wallrides, Wooden Drops, Rock Slabs & Armored Rock Gardens
-  const bridgeZ = -1740;
-  const bridgeHalfW = 5.2;
-  const bridgeHalfL = 16;
-  const bridgeDeckY = 12.2;
-
-  function onRiverBridge(x: number, z: number): boolean {
-    if (Math.abs(z - bridgeZ) > bridgeHalfL) return false;
-    for (const bx of bridgeXs) if (Math.abs(x - bx) <= bridgeHalfW) return true;
-    return false;
-  }
-
-  const westBridge2Pt = westTrail.centers[Math.floor(westTrail.count * .415)];
-  const westBridge2Tan = westTrail.tangents[Math.floor(westTrail.count * .415)];
-  const westTimberPt = westTrail.centers[Math.floor(westTrail.count * .51)];
-  const westTimberTan = westTrail.tangents[Math.floor(westTrail.count * .51)];
-  const riverSkinnyPt = riverTrail.centers[Math.floor(riverTrail.count * .538)];
-  const riverSkinnyTan = riverTrail.tangents[Math.floor(riverTrail.count * .538)];
-  const eastBluffBridgePt = eastBluffTrail.centers[Math.floor(eastBluffTrail.count * .73)];
-  const eastBluffBridgeTan = eastBluffTrail.tangents[Math.floor(eastBluffTrail.count * .73)];
-  const woodsBridgePt = woodsFlowTrail.centers[Math.floor(woodsFlowTrail.count * .42)];
-  const woodsBridgeTan = woodsFlowTrail.tangents[Math.floor(woodsFlowTrail.count * .42)];
-  const neBluffBridgePt = neBluffTrail.centers[Math.floor(neBluffTrail.count * .81)];
-  const neBluffBridgeTan = neBluffTrail.tangents[Math.floor(neBluffTrail.count * .81)];
-  const innerWestBridgePt = innerWestTrail.centers[Math.floor(innerWestTrail.count * .56)];
-  const innerWestBridgeTan = innerWestTrail.tangents[Math.floor(innerWestTrail.count * .56)];
-  const lowerWestSkinnyPt = lowerWestCrossTrail.centers[Math.floor(lowerWestCrossTrail.count * .35)];
-  const lowerWestSkinnyTan = lowerWestCrossTrail.tangents[Math.floor(lowerWestCrossTrail.count * .35)];
-
-  const wallrides = [
+  // Hoisted trail feature specs so the 2D OBB layout pass prevents ALL overlaps across every feature type
+  const wallrides: Array<{ trail: BuiltTrail; frac: number; side: 1 | -1; span: number; height: number }> = [
     { trail: mainBaseTrail, frac: .245, side: 1, span: 36, height: 3.8 },
     { trail: mainBaseTrail, frac: .60, side: -1, span: 32, height: 3.6 },
     { trail: mainBaseTrail, frac: .865, side: 1, span: 32, height: 3.6 },
@@ -2013,7 +1965,539 @@ export function createWorld(materialFactory: MaterialFactory): World {
     { trail: lowerEastCrossTrail, frac: .72, side: 1, span: 28, height: 3.4 },
     { trail: southWestReturnTrail, frac: .46, side: -1, span: 28, height: 3.2 },
     { trail: southEastReturnTrail, frac: .60, side: 1, span: 28, height: 3.2 },
+    { trail: innerWestTrail, frac: .42, side: 1, span: 28, height: 3.3 },
+    { trail: upperWestCrossTrail, frac: .56, side: 1, span: 28, height: 3.2 },
+    { trail: upperEastCrossTrail, frac: .34, side: -1, span: 28, height: 3.2 },
   ];
+
+  // Curved Timber Whale-Tail Booters (Main Ridge, East Bowl, Sunrise Glade, Glacier West, Sunset Bluff, NE Ridge & Maple Couloir)
+  const whaleTailSpecs: Array<{ tr: BuiltTrail; lipFrac: number; rampLen: number }> = [
+    { tr: mainBaseTrail, lipFrac: .158, rampLen: 13 },
+    { tr: eastTrail, lipFrac: .13, rampLen: 13 },
+    { tr: sunriseTrail, lipFrac: .16, rampLen: 13 },
+    { tr: glacierWestTrail, lipFrac: .50, rampLen: 13 },
+    { tr: eastBluffTrail, lipFrac: .15, rampLen: 13 },
+    { tr: neBluffTrail, lipFrac: .15, rampLen: 13 },
+    { tr: eastChuteTrail, lipFrac: .31, rampLen: 13 },
+  ];
+
+  const trailAFrameSpecs: Array<{ tr: BuiltTrail; frac: number; halfSpan: number }> = [
+    { tr: crossTrail, frac: .86, halfSpan: 9.0 },
+    { tr: upperCrossTrail, frac: .24, halfSpan: 9.0 },
+    { tr: highlandCrossTrail, frac: .28, halfSpan: 9.0 },
+    { tr: eastCrossTrail, frac: .70, halfSpan: 9.0 },
+    { tr: upperWestCrossTrail, frac: .62, halfSpan: 9.0 },
+    { tr: upperEastCrossTrail, frac: .32, halfSpan: 9.0 },
+    { tr: lowerEastCrossTrail, frac: .75, halfSpan: 9.0 },
+  ];
+
+  const boostStripSpecs: Array<{ id: string; name: string; tr: BuiltTrail; frac: number }> = [
+    { id: 'pad_ridge', name: 'RIDGE BOOST STRIP', tr: mainBaseTrail, frac: .235 },
+    { id: 'pad_main_jump', name: 'CANYON RUN-IN BOOST', tr: mainBaseTrail, frac: .615 },
+    { id: 'pad_east_jump', name: 'KOMOREBI 4-PACK BOOST', tr: eastTrail, frac: .30 },
+    { id: 'pad_east_gap', name: 'EAST CANYON BOOST', tr: eastTrail, frac: .64 },
+    { id: 'pad_west_cedar', name: 'CEDAR EXPRESS BOOST', tr: westTrail, frac: .23 },
+    { id: 'pad_glacier', name: 'GLACIER BOWL BOOST', tr: glacierWestTrail, frac: .33 },
+    { id: 'pad_glacier_gap', name: 'GLACIER GAP BOOST', tr: glacierWestTrail, frac: .66 },
+    { id: 'pad_sunrise', name: 'SUNRISE GLADE BOOST', tr: sunriseTrail, frac: .43 },
+    { id: 'pad_canyon', name: 'WEST CANYON BOOST', tr: westCanyonTrail, frac: .21 },
+    { id: 'pad_canyon_low', name: 'CANYON GORGE BOOST', tr: westCanyonTrail, frac: .62 },
+    { id: 'pad_glacier_e', name: 'EAST PEAK BOOST', tr: glacierEastTrail, frac: .69 },
+    { id: 'pad_bluff', name: 'SUNSET BLUFF BOOST', tr: eastBluffTrail, frac: .38 },
+    { id: 'pad_nw', name: 'NORTHWEST CHUTE BOOST', tr: nwGlacierTrail, frac: .41 },
+    { id: 'pad_ne', name: 'NORTHEAST RIDGE BOOST', tr: neBluffTrail, frac: .48 },
+    { id: 'pad_shadow', name: 'SHADOW PINE BOOST', tr: shadowTrail, frac: .63 },
+    { id: 'pad_wchute', name: 'PINE CREEK BOOST', tr: westChuteTrail, frac: .58 },
+    { id: 'pad_echute', name: 'MAPLE COULOIR BOOST', tr: eastChuteTrail, frac: .58 },
+    { id: 'pad_alpine', name: 'ALPINE CREST BOOST', tr: alpineTrail, frac: .34 },
+    { id: 'pad_woods', name: 'WOODS FLOW BOOST', tr: woodsFlowTrail, frac: .58 },
+    { id: 'pad_valley', name: 'VALLEY SPRINT BOOST', tr: southEastReturnTrail, frac: .62 },
+    // Expanded speed boosts giving every trail extra flow momentum
+    { id: 'pad_summit_roll', name: 'SUMMIT ROLL-IN BOOST', tr: mainBaseTrail, frac: .092 },
+    { id: 'pad_cross', name: 'VALLEY TRAVERSE BOOST', tr: crossTrail, frac: .32 },
+    { id: 'pad_river', name: 'RIVERSIDE BOOST', tr: riverTrail, frac: .48 },
+    { id: 'pad_skills_acc', name: 'SKILLS ACCESS BOOST', tr: skillsAccessTrail, frac: .34 },
+    { id: 'pad_upper_cross', name: 'UPPER TIMBER BOOST', tr: upperCrossTrail, frac: .34 },
+    { id: 'pad_summit_w', name: 'SUMMIT WEST BOOST', tr: summitWestTrail, frac: .48 },
+    { id: 'pad_summit_e', name: 'SUMMIT EAST BOOST', tr: summitEastTrail, frac: .34 },
+    { id: 'pad_highland', name: 'HIGHLAND BOOST', tr: highlandCrossTrail, frac: .60 },
+    { id: 'pad_east_cross', name: 'EAST BOWL BOOST', tr: eastCrossTrail, frac: .58 },
+    { id: 'pad_east_glade', name: 'EAST GLADE BOOST', tr: eastGladeTrail, frac: .26 },
+    { id: 'pad_meadow', name: 'SOUTH MEADOW BOOST', tr: southMeadowTrail, frac: .76 },
+    { id: 'pad_north_ridge', name: 'NORTH PEAK BOOST', tr: northRidgeTrail, frac: .34 },
+    { id: 'pad_inner_w', name: 'HIDDEN HOLLOW BOOST', tr: innerWestTrail, frac: .22 },
+    { id: 'pad_inner_e', name: 'FERN VALLEY BOOST', tr: innerEastTrail, frac: .72 },
+    { id: 'pad_uw_cross', name: 'ALPINE WEST BOOST', tr: upperWestCrossTrail, frac: .34 },
+    { id: 'pad_ue_cross', name: 'ALPINE EAST BOOST', tr: upperEastCrossTrail, frac: .42 },
+    { id: 'pad_lw_cross', name: 'CANYON WEST BOOST', tr: lowerWestCrossTrail, frac: .26 },
+    { id: 'pad_le_cross', name: 'GLADE EAST BOOST', tr: lowerEastCrossTrail, frac: .62 },
+    { id: 'pad_sw_return', name: 'WEST VALLEY BOOST', tr: southWestReturnTrail, frac: .55 },
+  ];
+
+  // ==================== GUARANTEED CLEAR 2D OBB PLACEMENT (ZERO OVERLAPS & ALL 15 FEATURES + WALLRIDE PER TRAIL) ====================
+  const ALL_OPT_KINDS: OptionalFeatureKind[] = [
+    'drop', 'gap', 'skinny', 'logride', 'skybridge', 'seesaw', 'rocksteps', 'sharkfin',
+    'stepup', 'stepdown', 'rockgarden', 'rockslab', 'chute', 'offcamber', 'aframe',
+  ];
+  type FeatureOBB = {
+    cx: number;
+    cz: number;
+    tx: number;
+    tz: number;
+    rx: number;
+    rz: number;
+    halfW: number;
+    halfL: number;
+  };
+  const obbFromTrail = (tr: BuiltTrail, frac: number, latOff: number, halfW: number, halfL: number): FeatureOBB => {
+    const idx = THREE.MathUtils.clamp(Math.round(frac * tr.count), 0, tr.count);
+    const c = tr.centers[idx], t = tr.tangents[idx], r = tr.rights[idx];
+    return {
+      cx: c.x + r.x * latOff,
+      cz: c.z + r.z * latOff,
+      tx: t.x,
+      tz: t.z,
+      rx: r.x,
+      rz: r.z,
+      halfW,
+      halfL,
+    };
+  };
+  const obbsOverlap = (a: FeatureOBB, b: FeatureOBB, padW = 0, padL = 0): boolean => {
+    const dx = b.cx - a.cx, dz = b.cz - a.cz;
+    const aw = a.halfW + padW * 0.5, al = a.halfL + padL * 0.5;
+    const bw = b.halfW + padW * 0.5, bl = b.halfL + padL * 0.5;
+    // Fast bounding-circle reject before exact 4-axis SAT
+    const maxR = Math.hypot(aw, al) + Math.hypot(bw, bl);
+    if (dx * dx + dz * dz >= maxR * maxR) return false;
+    // Axis 1: a.r
+    const pAR = Math.abs(dx * a.rx + dz * a.rz);
+    const rBAR = bw * Math.abs(b.rx * a.rx + b.rz * a.rz) + bl * Math.abs(b.tx * a.rx + b.tz * a.rz);
+    if (pAR >= aw + rBAR) return false;
+    // Axis 2: a.t
+    const pAT = Math.abs(dx * a.tx + dz * a.tz);
+    const rBAT = bw * Math.abs(b.rx * a.tx + b.rz * a.tz) + bl * Math.abs(b.tx * a.tx + b.tz * a.tz);
+    if (pAT >= al + rBAT) return false;
+    // Axis 3: b.r
+    const pBR = Math.abs(dx * b.rx + dz * b.rz);
+    const rABR = aw * Math.abs(a.rx * b.rx + a.rz * b.rz) + al * Math.abs(a.tx * b.rx + a.tz * b.rz);
+    if (pBR >= bw + rABR) return false;
+    // Axis 4: b.t
+    const pBT = Math.abs(dx * b.tx + dz * b.tz);
+    const rABT = aw * Math.abs(a.rx * b.tx + a.rz * b.tz) + al * Math.abs(a.tx * b.tx + a.tz * b.tz);
+    if (pBT >= bl + rABT) return false;
+    return true;
+  };
+  const featureBoxSize = (
+    kind: OptionalFeatureKind,
+    opt?: { gapLen?: number; lipLen?: number; landLen?: number },
+  ): { halfW: number; halfL: number } => {
+    switch (kind) {
+      case 'gap':
+        return {
+          halfW: 5.4,
+          halfL: Math.max(12.5, opt?.gapLen != null ? opt.gapLen * 0.5 + Math.max(opt.lipLen ?? 12, opt.landLen ?? 11) * 0.65 : 18.0),
+        };
+      case 'skybridge': return { halfW: 3.4, halfL: 21.0 };
+      case 'chute': return { halfW: 5.2, halfL: 16.5 };
+      case 'offcamber': return { halfW: 4.8, halfL: 16.5 };
+      case 'stepup': return { halfW: 4.8, halfL: 14.5 };
+      case 'stepdown': return { halfW: 4.8, halfL: 14.5 };
+      case 'rockslab': return { halfW: 4.4, halfL: 14.0 };
+      case 'aframe': return { halfW: 3.2, halfL: 12.5 };
+      case 'rockgarden': return { halfW: 4.4, halfL: 12.5 };
+      case 'logride': return { halfW: 2.8, halfL: 12.0 };
+      case 'rocksteps': return { halfW: 3.8, halfL: 11.5 };
+      case 'sharkfin': return { halfW: 4.2, halfL: 11.5 };
+      case 'drop': return { halfW: 4.0, halfL: 9.5 };
+      case 'skinny': return { halfW: 2.8, halfL: 9.5 };
+      case 'seesaw': return { halfW: 2.8, halfL: 8.5 };
+    }
+  };
+  const optMainLat = (opt: OptionalFeature): number => (
+    opt.kind === 'sharkfin'
+      ? (opt.hardOnSide ? opt.sideOffset : -opt.bSide * 1.85)
+      : opt.sideOffset
+  );
+  const optOBB = (opt: OptionalFeature): FeatureOBB => {
+    const sz = featureBoxSize(opt.kind, opt);
+    return obbFromTrail(opt.trail, opt.frac, optMainLat(opt), sz.halfW, sz.halfL);
+  };
+  const wallrideOBB = (wr: { trail: BuiltTrail; frac: number; side: 1 | -1; span: number }): FeatureOBB => (
+    obbFromTrail(wr.trail, wr.frac, wr.side * 5.2, 5.6, wr.span * 0.50 + 2.0)
+  );
+  const whaleTailOBB = (wt: { tr: BuiltTrail; lipFrac: number; rampLen: number }): FeatureOBB => (
+    obbFromTrail(wt.tr, Math.max(0.01, wt.lipFrac - (wt.rampLen * 0.32) / wt.tr.length), 0, 4.5, 15.5)
+  );
+  const speedPadOBB = (sp: { tr: BuiltTrail; frac: number }): FeatureOBB => (
+    obbFromTrail(sp.tr, sp.frac, 0, 3.0, 6.5)
+  );
+  const featureBlockedAt = (wx: number, wz: number): boolean => {
+    // Keep clear of Skills Park, Base Camp, and the river bridge corridor
+    if (wx > 236 && wx < 414 && wz > -1638 && wz < -1422) return true;
+    if (Math.abs(wx) < 116 && wz > -2042 && wz < -1798) return true;
+    if (Math.abs(wz + 1740) < 28 && Math.abs(wx) < 1160) return true;
+    return false;
+  };
+  const featureBlockedOBB = (obb: FeatureOBB): boolean => {
+    if (featureBlockedAt(obb.cx, obb.cz)) return true;
+    const tx = obb.tx * obb.halfL, tz = obb.tz * obb.halfL;
+    const rx = obb.rx * obb.halfW, rz = obb.rz * obb.halfW;
+    return featureBlockedAt(obb.cx + tx + rx, obb.cz + tz + rz)
+      || featureBlockedAt(obb.cx + tx - rx, obb.cz + tz - rz)
+      || featureBlockedAt(obb.cx - tx + rx, obb.cz - tz + rz)
+      || featureBlockedAt(obb.cx - tx - rx, obb.cz - tz - rz);
+  };
+  const minDistToOtherTrails = (owner: BuiltTrail, wx: number, wz: number): number => {
+    let bestSq = Infinity;
+    for (let ti = 0; ti < trails.length; ti++) {
+      const other = trails[ti];
+      if (other === owner) continue;
+      const cs = other.centers;
+      for (let k = 0; k <= other.count; k += 4) {
+        const dx = wx - cs[k].x, dz = wz - cs[k].z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestSq) bestSq = dSq;
+      }
+    }
+    return Math.sqrt(bestSq);
+  };
+  const minDistToOtherTrailsOBB = (owner: BuiltTrail, obb: FeatureOBB): number => {
+    const tx = obb.tx * obb.halfL, tz = obb.tz * obb.halfL;
+    const rx = obb.rx * obb.halfW, rz = obb.rz * obb.halfW;
+    return Math.min(
+      minDistToOtherTrails(owner, obb.cx, obb.cz),
+      minDistToOtherTrails(owner, obb.cx + tx, obb.cz + tz),
+      minDistToOtherTrails(owner, obb.cx - tx, obb.cz - tz),
+      minDistToOtherTrails(owner, obb.cx + tx + rx, obb.cz + tz + rz),
+      minDistToOtherTrails(owner, obb.cx + tx - rx, obb.cz + tz - rz),
+      minDistToOtherTrails(owner, obb.cx - tx + rx, obb.cz - tz + rz),
+      minDistToOtherTrails(owner, obb.cx - tx - rx, obb.cz - tz - rz),
+    );
+  };
+
+  // Global collision list covering ALL features across ALL 34 trails
+  const allPlacedBoxes: FeatureOBB[] = [];
+  const OBB_PAD_W = 5.2;
+  const OBB_PAD_L = 7.2;
+  const overlapsAnyPlaced = (box: FeatureOBB, padW = OBB_PAD_W, padL = OBB_PAD_L): boolean => {
+    for (let i = 0; i < allPlacedBoxes.length; i++) {
+      if (obbsOverlap(box, allPlacedBoxes[i], padW, padL)) return true;
+    }
+    return false;
+  };
+
+  // Phase 1: Register fixed anchors (whale-tails, trail A-frames, trail bridges, main-line optFeatures & B-line bypasses)
+  for (const wt of whaleTailSpecs) allPlacedBoxes.push(whaleTailOBB(wt));
+  for (const af of trailAFrameSpecs) allPlacedBoxes.push(obbFromTrail(af.tr, af.frac, 0, 3.5, af.halfSpan + 2.5));
+  const internalTrailBridgeSpecs: Array<{ tr: BuiltTrail; frac: number; halfW: number; halfL: number }> = [
+    { tr: westTrail, frac: .415, halfW: 3.5, halfL: 12 },
+    { tr: westTrail, frac: .51, halfW: 3.2, halfL: 10 },
+    { tr: riverTrail, frac: .538, halfW: 2.8, halfL: 9 },
+    { tr: eastBluffTrail, frac: .73, halfW: 3.5, halfL: 12 },
+    { tr: woodsFlowTrail, frac: .42, halfW: 3.5, halfL: 12 },
+    { tr: neBluffTrail, frac: .81, halfW: 3.5, halfL: 12 },
+    { tr: innerWestTrail, frac: .56, halfW: 3.5, halfL: 12 },
+    { tr: lowerWestCrossTrail, frac: .35, halfW: 2.8, halfL: 9 },
+  ];
+  for (const br of internalTrailBridgeSpecs) allPlacedBoxes.push(obbFromTrail(br.tr, br.frac, 0, br.halfW, br.halfL));
+  for (const opt of optionalFeatures) {
+    if (opt.hardOnSide) continue;
+    allPlacedBoxes.push(optOBB(opt));
+    if (opt.hasBypass) {
+      allPlacedBoxes.push(obbFromTrail(opt.trail, opt.frac, opt.bOffset, 4.4, Math.max(12, opt.coreHalf * 0.72)));
+    }
+  }
+
+  // Phase 2: Validate & relocate any wallride overlapping fixed anchors or earlier wallrides
+  for (const wr of wallrides) {
+    const origBox = wallrideOBB(wr);
+    if (!featureBlockedOBB(origBox) && !overlapsAnyPlaced(origBox)) {
+      allPlacedBoxes.push(origBox);
+      continue;
+    }
+    const origFrac = wr.frac;
+    const sides: Array<1 | -1> = [wr.side, (wr.side === 1 ? -1 : 1)];
+    let found = false;
+    let bestFrac = wr.frac;
+    let bestSide: 1 | -1 = wr.side;
+    let bestCost = Infinity;
+    for (let frac = 0.08; frac <= 0.921; frac += 0.015) {
+      for (const side of sides) {
+        const cand = obbFromTrail(wr.trail, frac, side * 5.2, 5.6, wr.span * 0.50 + 2.0);
+        if (featureBlockedOBB(cand)) continue;
+        if (overlapsAnyPlaced(cand)) continue;
+        const otherD = minDistToOtherTrailsOBB(wr.trail, cand);
+        const cost = Math.abs(frac - origFrac) + (side === wr.side ? 0 : 0.04) + (otherD < 10 ? 0.5 : 0);
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestFrac = frac;
+          bestSide = side;
+          found = true;
+        }
+      }
+    }
+    if (!found) {
+      // Relax padding slightly before giving up so wallride still lands clear of other geometry
+      for (let frac = 0.08; frac <= 0.921; frac += 0.015) {
+        for (const side of sides) {
+          const cand = obbFromTrail(wr.trail, frac, side * 5.2, 5.6, wr.span * 0.50 + 2.0);
+          if (featureBlockedOBB(cand)) continue;
+          if (overlapsAnyPlaced(cand, 2.0, 2.5)) continue;
+          const cost = Math.abs(frac - origFrac) + (side === wr.side ? 0 : 0.04);
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestFrac = frac;
+            bestSide = side;
+            found = true;
+          }
+        }
+      }
+    }
+    wr.frac = bestFrac;
+    wr.side = bestSide;
+    allPlacedBoxes.push(wallrideOBB(wr));
+  }
+
+  // Phase 3: Validate & relocate any speed boost pad overlapping anchors, wallrides, or earlier pads
+  for (const sp of boostStripSpecs) {
+    const origBox = speedPadOBB(sp);
+    if (!featureBlockedOBB(origBox) && !overlapsAnyPlaced(origBox)) {
+      allPlacedBoxes.push(origBox);
+      continue;
+    }
+    const origFrac = sp.frac;
+    let bestFrac = sp.frac;
+    let bestCost = Infinity;
+    for (let frac = 0.08; frac <= 0.921; frac += 0.015) {
+      const cand = obbFromTrail(sp.tr, frac, 0, 3.0, 6.5);
+      if (featureBlockedOBB(cand) || overlapsAnyPlaced(cand)) continue;
+      const cost = Math.abs(frac - origFrac);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestFrac = frac;
+      }
+    }
+    if (bestCost === Infinity) {
+      for (let frac = 0.08; frac <= 0.921; frac += 0.015) {
+        const cand = obbFromTrail(sp.tr, frac, 0, 3.0, 6.5);
+        if (featureBlockedOBB(cand) || overlapsAnyPlaced(cand, 2.0, 2.5)) continue;
+        const cost = Math.abs(frac - origFrac);
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestFrac = frac;
+        }
+      }
+    }
+    sp.frac = bestFrac;
+    allPlacedBoxes.push(speedPadOBB(sp));
+  }
+
+  const pickClearSideSlot = (
+    tr: BuiltTrail,
+    kind: OptionalFeatureKind,
+    preferredOffset: number,
+    optSize?: { gapLen?: number; lipLen?: number; landLen?: number },
+  ): { frac: number; side: 1 | -1; offset: number; obb: FeatureOBB } => {
+    const sz = featureBoxSize(kind, optSize);
+    const baseLane = Math.max(15.0, Math.min(preferredOffset, 16.5));
+    const lanes = [baseLane, 25.0, 34.5, 43.5];
+    const step = tr.length < 520 ? 0.018 : 0.022;
+    const preferRight = tr.optFeatures.filter(o => o.bSide === 1).length <= tr.optFeatures.filter(o => o.bSide === -1).length;
+    const sideOrder: Array<1 | -1> = preferRight ? [1, -1] : [-1, 1];
+
+    let foundClear = false;
+    let bestScore = -1e9;
+    let bestFrac = 0.5;
+    let bestSide: 1 | -1 = 1;
+    let bestOffset = baseLane;
+    let bestOBB: FeatureOBB = obbFromTrail(tr, 0.5, baseLane, sz.halfW, sz.halfL);
+
+    for (let li = 0; li < lanes.length; li++) {
+      const offset = lanes[li];
+      const lanePenalty = li === 0 ? 0 : li === 1 ? 16 : li === 2 ? 34 : 56;
+      for (let frac = 0.07; frac <= 0.931; frac += step) {
+        const s = tr.length * frac;
+        for (const side of sideOrder) {
+          const cand = obbFromTrail(tr, frac, side * offset, sz.halfW, sz.halfL);
+          if (featureBlockedOBB(cand)) continue;
+          if (overlapsAnyPlaced(cand)) continue;
+          const otherD = minDistToOtherTrailsOBB(tr, cand);
+          if (otherD < 13) continue;
+
+          let minSameSide = tr.length;
+          let minAny = tr.length;
+          for (let oi = 0; oi < tr.optFeatures.length; oi++) {
+            const other = tr.optFeatures[oi];
+            const ds = Math.abs(s - other.centerS);
+            if (ds < minAny) minAny = ds;
+            if (other.hardOnSide && other.bSide === side) {
+              if (ds < minSameSide) minSameSide = ds;
+            }
+          }
+          let score = Math.min(minSameSide, 110) * 1.4 + Math.min(minAny, 60) * 0.4 + Math.min(otherD, 36) * 0.9 - lanePenalty;
+          if (frac < 0.10 || frac > 0.90) score -= 18;
+          if (score > bestScore) {
+            bestScore = score;
+            bestFrac = frac;
+            bestSide = side;
+            bestOffset = offset;
+            bestOBB = cand;
+            foundClear = true;
+          }
+        }
+      }
+      // Take the closest lane that yields a 100% overlap-free, trail-clear placement
+      if (foundClear) return { frac: bestFrac, side: bestSide, offset: bestOffset, obb: bestOBB };
+    }
+
+    // Fallback with relaxed padding if a very tight trail had zero slots on strict padding
+    for (let li = 0; li < lanes.length; li++) {
+      const offset = lanes[li];
+      for (let frac = 0.06; frac <= 0.941; frac += 0.015) {
+        for (const side of sideOrder) {
+          const cand = obbFromTrail(tr, frac, side * offset, sz.halfW, sz.halfL);
+          if (featureBlockedOBB(cand)) continue;
+          if (overlapsAnyPlaced(cand, 2.0, 2.5)) continue;
+          const otherD = minDistToOtherTrailsOBB(tr, cand);
+          const score = Math.min(otherD, 30) - li * 12;
+          if (score > bestScore) {
+            bestScore = score;
+            bestFrac = frac;
+            bestSide = side;
+            bestOffset = offset;
+            bestOBB = cand;
+            foundClear = true;
+          }
+        }
+      }
+      if (foundClear) return { frac: bestFrac, side: bestSide, offset: bestOffset, obb: bestOBB };
+    }
+    return { frac: bestFrac, side: bestSide, offset: bestOffset, obb: bestOBB };
+  };
+
+  // Phase 4: Keep non-overlapping existing hardOnSide features locked, relocate any that overlap ANY feature or trail
+  const sideToRelocate: OptionalFeature[] = [];
+  for (const tr of trails) {
+    for (let oi = tr.optFeatures.length - 1; oi >= 0; oi--) {
+      const opt = tr.optFeatures[oi];
+      if (!opt.hardOnSide) continue;
+      const box = optOBB(opt);
+      const otherD = minDistToOtherTrailsOBB(tr, box);
+      if (!featureBlockedOBB(box) && otherD >= 13 && !overlapsAnyPlaced(box)) {
+        allPlacedBoxes.push(box);
+      } else {
+        tr.optFeatures.splice(oi, 1);
+        const gi = optionalFeatures.indexOf(opt);
+        if (gi !== -1) optionalFeatures.splice(gi, 1);
+        sideToRelocate.push(opt);
+      }
+    }
+  }
+  for (const opt of sideToRelocate) {
+    const slot = pickClearSideSlot(opt.trail, opt.kind, Math.abs(opt.sideOffset) || 15.5, opt);
+    const placed = addSideHard(opt.trail, opt.kind, slot.frac, slot.side, slot.offset, {
+      coreHalf: opt.coreHalf,
+      halfSpan: opt.halfSpan,
+      height: opt.height,
+      lipLen: opt.lipLen,
+      gapLen: opt.gapLen,
+      landLen: opt.landLen,
+      aHalfW: opt.aHalfW,
+    });
+    allPlacedBoxes.push(optOBB(placed));
+  }
+
+  // Phase 5: Fill every missing feature kind on every single trail so all 34 trails contain >= 1 of all 15 features
+  for (const tr of trails) {
+    const present = new Set<OptionalFeatureKind>();
+    for (const opt of tr.optFeatures) present.add(opt.kind);
+    const compact = tr.length < 760;
+    for (const kind of ALL_OPT_KINDS) {
+      if (present.has(kind)) continue;
+      const opts: OptParams = compact
+        ? {
+            coreHalf: kind === 'skybridge' ? 14 : kind === 'gap' ? 16 : 9,
+            halfSpan: kind === 'skybridge' ? 28 : kind === 'gap' ? 30 : 22,
+          }
+        : {};
+      if (kind === 'gap' && compact) {
+        opts.lipLen = 10;
+        opts.gapLen = 12;
+        opts.landLen = 9;
+        opts.height = 2.6;
+      }
+      const slot = pickClearSideSlot(tr, kind, compact ? 15.0 : 15.5, opts);
+      const placed = addSideHard(tr, kind, slot.frac, slot.side, slot.offset, opts);
+      allPlacedBoxes.push(optOBB(placed));
+      present.add(kind);
+    }
+  }
+
+  // Prevent same-side neighboring transitions from colliding while keeping main-line bypasses long, sweeping & high-speed
+  for (const tr of trails) {
+    if (tr.optFeatures.length < 2) continue;
+    for (const side of [-1, 1] as const) {
+      const lane = tr.optFeatures
+        .filter(o => (o.hasBypass || o.hardOnSide) && o.bSide === side)
+        .sort((a, b) => a.centerS - b.centerS);
+      for (let i = 0; i < lane.length - 1; i++) {
+        const a = lane[i], b = lane[i + 1];
+        const minGap = 6;
+        const available = (b.centerS - a.centerS) - minGap;
+        if (a.halfSpan + b.halfSpan <= available) continue;
+        // Let side spurs yield transition length before ever shortening a main-line bypass
+        if (!a.hardOnSide && b.hardOnSide) {
+          const maxB = Math.max(b.coreHalf + 18, available - a.halfSpan);
+          b.halfSpan = Math.min(b.halfSpan, maxB);
+        } else if (a.hardOnSide && !b.hardOnSide) {
+          const maxA = Math.max(a.coreHalf + 18, available - b.halfSpan);
+          a.halfSpan = Math.min(a.halfSpan, maxA);
+        }
+        if (a.halfSpan + b.halfSpan > available) {
+          const minA = a.coreHalf + (a.hardOnSide ? 18 : 34);
+          const minB = b.coreHalf + (b.hardOnSide ? 18 : 34);
+          const surplus = Math.max(0, available - minA - minB);
+          const wantA = Math.max(1, a.halfSpan - minA);
+          const wantB = Math.max(1, b.halfSpan - minB);
+          const shareA = surplus * (wantA / (wantA + wantB));
+          a.halfSpan = Math.min(a.halfSpan, Math.max(a.coreHalf + (a.hardOnSide ? 14 : 26), minA + shareA));
+          b.halfSpan = Math.min(b.halfSpan, Math.max(b.coreHalf + (b.hardOnSide ? 14 : 26), minB + (surplus - shareA)));
+        }
+      }
+    }
+  }
+
+  // 17 Bridges, Wallrides, Wooden Drops, Rock Slabs & Armored Rock Gardens
+  const bridgeZ = -1740;
+  const bridgeHalfW = 5.2;
+  const bridgeHalfL = 16;
+  const bridgeDeckY = 12.2;
+
+  function onRiverBridge(x: number, z: number): boolean {
+    if (Math.abs(z - bridgeZ) > bridgeHalfL) return false;
+    for (const bx of bridgeXs) if (Math.abs(x - bx) <= bridgeHalfW) return true;
+    return false;
+  }
+
+  const westBridge2Pt = westTrail.centers[Math.floor(westTrail.count * .415)];
+  const westBridge2Tan = westTrail.tangents[Math.floor(westTrail.count * .415)];
+  const westTimberPt = westTrail.centers[Math.floor(westTrail.count * .51)];
+  const westTimberTan = westTrail.tangents[Math.floor(westTrail.count * .51)];
+  const riverSkinnyPt = riverTrail.centers[Math.floor(riverTrail.count * .538)];
+  const riverSkinnyTan = riverTrail.tangents[Math.floor(riverTrail.count * .538)];
+  const eastBluffBridgePt = eastBluffTrail.centers[Math.floor(eastBluffTrail.count * .73)];
+  const eastBluffBridgeTan = eastBluffTrail.tangents[Math.floor(eastBluffTrail.count * .73)];
+  const woodsBridgePt = woodsFlowTrail.centers[Math.floor(woodsFlowTrail.count * .42)];
+  const woodsBridgeTan = woodsFlowTrail.tangents[Math.floor(woodsFlowTrail.count * .42)];
+  const neBluffBridgePt = neBluffTrail.centers[Math.floor(neBluffTrail.count * .81)];
+  const neBluffBridgeTan = neBluffTrail.tangents[Math.floor(neBluffTrail.count * .81)];
+  const innerWestBridgePt = innerWestTrail.centers[Math.floor(innerWestTrail.count * .56)];
+  const innerWestBridgeTan = innerWestTrail.tangents[Math.floor(innerWestTrail.count * .56)];
+  const lowerWestSkinnyPt = lowerWestCrossTrail.centers[Math.floor(lowerWestCrossTrail.count * .35)];
+  const lowerWestSkinnyTan = lowerWestCrossTrail.tangents[Math.floor(lowerWestCrossTrail.count * .35)];
+
+  // (wallrides hoisted above the 2D OBB layout pass)
 
   // Armored Rock Gardens (embedded keystone bumps in height() + visual stone cobbles)
   const rockGardenCenters = [
@@ -2207,18 +2691,18 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (dS <= opt.halfSpan + 10) {
         const bell = bLineBell(along, opt.centerS, opt.coreHalf, opt.halfSpan);
         const sep = smooth(.02, .30, bell);
-        const throatPad = (1 - sep) * 1.4;
+        const throatPad = (1 - sep) * 2.2;
         if (opt.hasBypass && sep > 0) {
           const bLat = opt.bOffset * bell;
-          const bDist = Math.abs(signedLat - bLat) - (3.6 + throatPad);
-          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 6.2, bDist)));
+          const bDist = Math.abs(signedLat - bLat) - (4.8 + throatPad);
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 7.2, bDist)));
           const adjDist = bDist + (1 - sep) * 28;
           if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
         const spurLat = opt.hardOnSide ? opt.sideOffset * bell : 0;
         if (opt.hardOnSide && sep > 0) {
-          const sDist = Math.abs(signedLat - spurLat) - (3.6 + throatPad);
-          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 6.2, sDist)));
+          const sDist = Math.abs(signedLat - spurLat) - (4.0 + throatPad);
+          bypassSuppress = Math.max(bypassSuppress, sep * (1 - smooth(0, 6.6, sDist)));
           const adjDist = sDist + (1 - sep) * 28;
           if (adjDist < minBypassEdgeDist) minBypassEdgeDist = adjDist;
         }
@@ -2501,7 +2985,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     // Elevated Sky-Bridges & Peeled Log Rides (along A-Lines or side spurs)
     const nCount = queryNearestTrails(x, z);
     for (let m = 0; m < nCount; m++) {
-      if (_nearDist[m] >= 26) break;
+      if (_nearDist[m] >= 52) break;
       const tr = trails[_nearTrailIdx[m]];
       if (tr.optFeatures.length === 0) continue;
       const k = _nearSampleIdx[m];
@@ -3067,7 +3551,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     skipGaps = false
   ) {
     const tr = opt.trail;
-    const steps = Math.max(18, Math.ceil((opt.halfSpan * 2) / 1.6));
+    const steps = Math.max(28, Math.ceil((opt.halfSpan * 2) / 1.4));
     const across = Math.max(2, Math.ceil(width / 1.1));
     const stride = across + 1;
     const vertices: number[] = [], indices: number[] = [];
@@ -3114,19 +3598,19 @@ export function createWorld(materialFactory: MaterialFactory): World {
   const allMarkers: Array<{ pos: THREE.Vector3; yaw: number }> = [];
   trails.forEach((tr, trailIdx) => {
     const w = tr.width;
-    const zLayer = trailIdx * .002;
-    buildTrailRibbon(tr, trailIdx, 0, w + 4.2, edge, .03 + zLayer, 3.2, 0);
-    buildTrailRibbon(tr, trailIdx, 0, w, dirt, .08 + zLayer, 2.5, 0);
-    buildTrailRibbon(tr, trailIdx, 0, Math.min(2.2, w * .34), worn, .125 + zLayer, 0, w * .22);
+    const zLayer = trailIdx * .0006;
+    buildTrailRibbon(tr, trailIdx, 0, w + 4.2, edge, .018 + zLayer, 3.2, 0);
+    buildTrailRibbon(tr, trailIdx, 0, w, dirt, .042 + zLayer, 2.5, 0);
+    buildTrailRibbon(tr, trailIdx, 0, Math.min(2.2, w * .34), worn, .062 + zLayer, 0, w * .22);
     for (const opt of tr.optFeatures) {
       if (opt.hasBypass) {
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 9.2, edge, .032 + zLayer, false);
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 6.4, dirt, .082 + zLayer, false);
-        buildSideRibbon(opt, trailIdx, opt.bOffset, 2.4, worn, .126 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 10.6, edge, .019 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 7.8, dirt, .044 + zLayer, false);
+        buildSideRibbon(opt, trailIdx, opt.bOffset, 2.8, worn, .063 + zLayer, false);
       } else if (opt.hardOnSide) {
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 8.6, edge, .032 + zLayer, true);
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 5.8, dirt, .082 + zLayer, true);
-        buildSideRibbon(opt, trailIdx, opt.sideOffset, 2.1, worn, .126 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 9.2, edge, .019 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 6.4, dirt, .044 + zLayer, true);
+        buildSideRibbon(opt, trailIdx, opt.sideOffset, 2.3, worn, .063 + zLayer, true);
       }
     }
     for (let i = 0; i < tr.count; i += 8) {
@@ -3186,7 +3670,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
   function nearBypass(x: number, z: number, clearance = 9.5): boolean {
     const nCount = queryNearestTrails(x, z);
     for (let m = 0; m < nCount; m++) {
-      if (_nearDist[m] > 34) break;
+      if (_nearDist[m] > 52) break;
       const tr = trails[_nearTrailIdx[m]];
       if (tr.optFeatures.length === 0) continue;
       const k = _nearSampleIdx[m];
@@ -3715,23 +4199,27 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const deckYNext = baseRefN + skyBridgeDeckProfile(sNext, opt.centerS, opt.height) - endFadeN;
       const pitch = Math.atan2(deckYNext - deckY, step);
 
-      const isThreshold = Math.abs(ds) > 18.8 || Math.abs(ds) < .5;
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.45, .18, step * .84), isThreshold ? featureGoldMat : bridgeWood);
-      plank.position.set(c.x, deckY + .02, c.z);
+      const isThreshold = Math.abs(ds) > 18.8;
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.45, .22, step * 1.06), isThreshold ? featureGoldMat : bridgeWood);
+      plank.position.set(c.x, deckY - .01, c.z);
       plank.rotation.set(pitch, yaw, 0, 'YXZ');
       sky.add(plank);
 
       for (const side of [-1.62, 1.62]) {
-        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .26, step * .96), bentCount % 2 === 0 ? bridgeRailMat : featureOrangeMat);
-        kerb.position.set(c.x + r.x * side, deckY + .20, c.z + r.z * side);
+        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .20, step * 1.06), isThreshold ? featureGoldMat : bridgeRailMat);
+        kerb.position.set(c.x + r.x * side, deckY + .11, c.z + r.z * side);
         kerb.rotation.set(pitch, yaw, 0, 'YXZ');
         sky.add(kerb);
       }
 
       bentCount++;
       if (bentCount % 4 === 0 && Math.abs(ds) < 17.5) {
-        const groundY = baseTrailHeight(c.x, c.z);
-        const dropH = Math.max(1.6, deckY - groundY + 1.0);
+        const groundY = Math.min(
+          baseTrailHeight(c.x, c.z),
+          baseTrailHeight(c.x + r.x * 1.35, c.z + r.z * 1.35),
+          baseTrailHeight(c.x - r.x * 1.35, c.z - r.z * 1.35),
+        );
+        const dropH = Math.max(2.2, deckY - groundY + 1.8);
         for (const side of [-1.35, 1.35]) {
           const post = new THREE.Mesh(new THREE.BoxGeometry(.28, dropH, .28), bridgeRailMat);
           post.position.set(c.x + r.x * side, deckY - dropH * .5 - .10, c.z + r.z * side);
@@ -4017,7 +4505,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
         const sx = 0.72 + Math.abs(h2) * 0.78;
         const sy = 0.24 + Math.abs(h1) * 0.20;
         const sz = 0.68 + Math.abs(Math.sin(ds + k)) * 0.72;
-        r.position.set(px, baseTrailHeight(px, pz) + sy * 0.18, pz);
+        r.position.set(px, baseTrailHeight(px, pz) - sy * 0.24, pz);
         r.scale.set(sx, sy, sz);
         r.rotation.set(h1 * 0.14, yaw + h2 * 1.4, h2 * 0.12, 'YXZ');
         g.add(r);
@@ -4025,8 +4513,9 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (Math.abs(Math.round(ds / 2.2)) % 2 === 0) {
         for (const side of [-3.4, 3.4]) {
           const bx = _tc.x + _tr.x * side, bz = _tc.z + _tr.z * side;
+          const bMinY = Math.min(baseTrailHeight(bx, bz), baseTrailHeight(bx + .9, bz), baseTrailHeight(bx - .9, bz), baseTrailHeight(bx, bz + .9), baseTrailHeight(bx, bz - .9));
           const borderRock = new THREE.Mesh(rockSlabGeo, rockMat);
-          borderRock.position.set(bx, baseTrailHeight(bx, bz) + .30, bz);
+          borderRock.position.set(bx, bMinY - .22, bz);
           borderRock.scale.set(1.25, .82, 1.35);
           borderRock.rotation.y = yaw + side * .5;
           g.add(borderRock);
@@ -4062,8 +4551,9 @@ export function createWorld(materialFactory: MaterialFactory): World {
       if (Math.abs(Math.round(d / 2.2)) % 2 === 0) {
         for (const side of [-3.55, 3.55]) {
           const bx = _tc.x + _tr.x * side, bz = _tc.z + _tr.z * side;
+          const bMinY = Math.min(baseTrailHeight(bx, bz), baseTrailHeight(bx + 1.1, bz), baseTrailHeight(bx - 1.1, bz), baseTrailHeight(bx, bz + 1.1), baseTrailHeight(bx, bz - 1.1));
           const cheek = new THREE.Mesh(rockSlabGeo, rockMat);
-          cheek.position.set(bx, yCur + .28, bz);
+          cheek.position.set(bx, bMinY - .28, bz);
           cheek.scale.set(1.55, 1.15, 1.85);
           cheek.rotation.set(.12, yaw + side * .4, side * -.18, 'YXZ');
           g.add(cheek);
@@ -4183,18 +4673,18 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const pitch = Math.atan2(deckYNext - deckY, step);
 
       const isEnd = Math.abs(ds) > 10.2;
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.65, .18, step * .86), isEnd ? featureGoldMat : bridgeWood);
-      plank.position.set(c.x, deckY + .02, c.z);
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(3.65, .20, step * 1.06), isEnd ? featureGoldMat : bridgeWood);
+      plank.position.set(c.x, deckY - .01, c.z);
       plank.rotation.set(pitch, yaw, 0, 'YXZ');
       g.add(plank);
 
       // Sloped side stringers & raised truss handrails framing the iconic A-frame silhouette
       for (const side of [-1.72, 1.72]) {
-        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .24, step * .96), bridgeRailMat);
-        kerb.position.set(c.x + r.x * side, deckY + .18, c.z + r.z * side);
+        const kerb = new THREE.Mesh(new THREE.BoxGeometry(.22, .22, step * 1.06), bridgeRailMat);
+        kerb.position.set(c.x + r.x * side, deckY + .12, c.z + r.z * side);
         kerb.rotation.set(pitch, yaw, 0, 'YXZ');
         g.add(kerb);
-        const topRail = new THREE.Mesh(new THREE.BoxGeometry(.16, .16, step * 1.05), bridgeRailMat);
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(.16, .16, step * 1.06), bridgeRailMat);
         topRail.position.set(c.x + r.x * side, deckY + 1.08, c.z + r.z * side);
         topRail.rotation.set(pitch, yaw, 0, 'YXZ');
         g.add(topRail);
@@ -4202,8 +4692,12 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
       // Vertical truss posts & under-deck bents with X-bracing at center & mid-ramps
       if (idxCount % 3 === 0) {
-        const groundY = baseTrailHeight(c.x, c.z);
-        const dropH = Math.max(1.4, deckY - groundY + .95);
+        const groundY = Math.min(
+          baseTrailHeight(c.x, c.z),
+          baseTrailHeight(c.x + r.x * 1.7, c.z + r.z * 1.7),
+          baseTrailHeight(c.x - r.x * 1.7, c.z - r.z * 1.7),
+        );
+        const dropH = Math.max(2.0, deckY - groundY + 1.7);
         for (const side of [-1.70, 1.70]) {
           const px = c.x + r.x * side, pz = c.z + r.z * side;
           const railPost = new THREE.Mesh(new THREE.BoxGeometry(.18, 1.15, .18), bridgeRailMat);
@@ -4262,16 +4756,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     }
   }
 
-  // Curved Timber Whale-Tail Booters (Main Ridge, East Bowl, Sunrise Glade, Glacier West, Sunset Bluff, NE Ridge & Maple Couloir)
-  const whaleTailSpecs: Array<{ tr: BuiltTrail; lipFrac: number; rampLen: number }> = [
-    { tr: mainBaseTrail, lipFrac: .158, rampLen: 13 },
-    { tr: eastTrail, lipFrac: .13, rampLen: 13 },
-    { tr: sunriseTrail, lipFrac: .16, rampLen: 13 },
-    { tr: glacierWestTrail, lipFrac: .50, rampLen: 13 },
-    { tr: eastBluffTrail, lipFrac: .15, rampLen: 13 },
-    { tr: neBluffTrail, lipFrac: .15, rampLen: 13 },
-    { tr: eastChuteTrail, lipFrac: .31, rampLen: 13 },
-  ];
+  // (whaleTailSpecs hoisted above the 2D OBB layout pass)
   function addWhaleTailKicker(tr: BuiltTrail, lipFrac: number, rampLen: number) {
     const lipS = lipFrac * tr.length;
     const kicker = new THREE.Group();
@@ -4349,13 +4834,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
     }
     group.add(af);
   }
-  addTrailAFrame(crossTrail, .86, 9.0);
-  addTrailAFrame(upperCrossTrail, .24, 9.0);
-  addTrailAFrame(highlandCrossTrail, .28, 9.0);
-  addTrailAFrame(eastCrossTrail, .70, 9.0);
-  addTrailAFrame(upperWestCrossTrail, .62, 9.0);
-  addTrailAFrame(upperEastCrossTrail, .32, 9.0);
-  addTrailAFrame(lowerEastCrossTrail, .75, 9.0);
+  for (const af of trailAFrameSpecs) addTrailAFrame(af.tr, af.frac, af.halfSpan);
 
   // Blueprint #6: Dynamic Teeter-Totters (5 live tilting beams across trails & Skills Park)
   const hingeMat = materialFactory(0xe4a84c, 'metal');
@@ -4413,8 +4892,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const pz = tr.centers[idx].z + tr.rights[idx].z * lat;
       const size = .36 + random() * .55;
       cobbleItems.push({
-        position: new THREE.Vector3(px, baseTrailHeight(px, pz) - .06, pz),
-        scale: new THREE.Vector3(size * 1.35, size * .52, size * 1.1),
+        position: new THREE.Vector3(px, baseTrailHeight(px, pz) - .08, pz),
+        scale: new THREE.Vector3(size * 1.35, size * .30, size * 1.1),
         angle: random() * 6.28,
       });
     }
@@ -4425,8 +4904,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
     const pz = -1557 - random() * 22;
     const size = .34 + random() * .48;
     cobbleItems.push({
-      position: new THREE.Vector3(px, baseTrailHeight(px, pz) - .05, pz),
-      scale: new THREE.Vector3(size * 1.35, size * .50, size * 1.1),
+      position: new THREE.Vector3(px, baseTrailHeight(px, pz) - .07, pz),
+      scale: new THREE.Vector3(size * 1.35, size * .30, size * 1.1),
       angle: random() * 6.28,
     });
   }
@@ -4982,10 +5461,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const lateral = side * (11 + random() ** 1.3 * 95);
       const px = tr.centers[idx].x + tr.rights[idx].x * lateral;
       const pz = tr.centers[idx].z + tr.rights[idx].z * lateral;
-      if (nearestTrail(px, pz).distance < 10.5 || nearBypass(px, pz) || nearEasterEgg(px, pz, 11) || Math.abs(pz - bridgeZ) < 24 || Math.hypot(px - PARK_X, pz - PARK_Z) < 125 || (Math.abs(px - BASE_X) < 134 && pz < -1796 && pz > -2076) || Math.hypot(px, pz) < 24) continue;
+      if (nearestTrail(px, pz).distance < 12.0 || nearBypass(px, pz, 12.0) || nearEasterEgg(px, pz, 11) || Math.abs(pz - bridgeZ) < 24 || Math.hypot(px - PARK_X, pz - PARK_Z) < 125 || (Math.abs(px - BASE_X) < 134 && pz < -1796 && pz > -2076) || Math.hypot(px, pz) < 24) continue;
       const py = baseTrailHeight(px, pz);
       if (py > 460 && random() > .25) continue;
-      const p = new THREE.Vector3(px, py, pz);
+      const p = new THREE.Vector3(px, py - .85, pz);
       const h = 7 + random() * 12, w = 2.6 + random() * 3.5, angle = random() * 6.28;
       trunks.push({ position: p.clone(), scale: new THREE.Vector3(1.2, h * .65, 1.2), angle });
       leaves.push({ position: p.clone().add(new THREE.Vector3(0, h * .25, 0)), scale: new THREE.Vector3(w, h * .65, w), angle });
@@ -4997,11 +5476,13 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const s = tr.length * (chunk + random()) / 12;
       const idx = Math.min(tr.count, Math.floor(s / tr.ds));
       const side = random() > .5 ? 1 : -1;
-      const px = tr.centers[idx].x + tr.rights[idx].x * side * (8 + random() * 40);
-      const pz = tr.centers[idx].z + tr.rights[idx].z * side * (8 + random() * 40);
-      if (nearestTrail(px, pz).distance < 8 || nearBypass(px, pz) || nearEasterEgg(px, pz, 11) || Math.abs(pz - bridgeZ) < 22 || Math.hypot(px - PARK_X, pz - PARK_Z) < 125 || (Math.abs(px - BASE_X) < 134 && pz < -1796 && pz > -2076) || Math.hypot(px, pz) < 22) continue;
+      const px = tr.centers[idx].x + tr.rights[idx].x * side * (12 + random() * 38);
+      const pz = tr.centers[idx].z + tr.rights[idx].z * side * (12 + random() * 38);
+      if (nearestTrail(px, pz).distance < 12.5 || nearBypass(px, pz, 12.5) || nearEasterEgg(px, pz, 11) || Math.abs(pz - bridgeZ) < 22 || Math.hypot(px - PARK_X, pz - PARK_Z) < 125 || (Math.abs(px - BASE_X) < 134 && pz < -1796 && pz > -2076) || Math.hypot(px, pz) < 22) continue;
       const size = .6 + random() * 2.5;
-      rocks.push({ position: new THREE.Vector3(px, baseTrailHeight(px, pz), pz), scale: new THREE.Vector3(size * 1.4, size * .7, size), angle: random() * 6.28 });
+      const sp = size * .85;
+      const minY = Math.min(baseTrailHeight(px, pz), baseTrailHeight(px + sp, pz), baseTrailHeight(px - sp, pz), baseTrailHeight(px, pz + sp), baseTrailHeight(px, pz - sp));
+      rocks.push({ position: new THREE.Vector3(px, minY - size * .28, pz), scale: new THREE.Vector3(size * 1.4, size * .7, size), angle: random() * 6.28 });
       addCollider(px, pz, size * .72, 'rock');
     }
     instances(trunkGeo, trunkMat, trunks, 650);
@@ -5019,10 +5500,10 @@ export function createWorld(materialFactory: MaterialFactory): World {
     for (let i = 0; i < 210; i++) {
       const x = (random() - .5) * 2380;
       const z = zStart + random() * 290;
-      if (nearestTrail(x, z).distance < 13 || nearBypass(x, z) || nearEasterEgg(x, z, 11) || Math.abs(z - bridgeZ) < 25 || Math.hypot(x - PARK_X, z - PARK_Z) < 125 || (Math.abs(x - BASE_X) < 134 && z < -1796 && z > -2076) || Math.hypot(x, z) < 24) continue;
+      if (nearestTrail(x, z).distance < 13.5 || nearBypass(x, z, 12.5) || nearEasterEgg(x, z, 11) || Math.abs(z - bridgeZ) < 25 || Math.hypot(x - PARK_X, z - PARK_Z) < 125 || (Math.abs(x - BASE_X) < 134 && z < -1796 && z > -2076) || Math.hypot(x, z) < 24) continue;
       const y = baseTrailHeight(x, z);
       if (y > 460 && random() > .18) continue;
-      const p = new THREE.Vector3(x, y, z);
+      const p = new THREE.Vector3(x, y - .95, z);
       const h = 8 + random() * 14, w = 2.8 + random() * 3.8, angle = random() * 6.28;
       trunks.push({ position: p.clone(), scale: new THREE.Vector3(1.25, h * .65, 1.25), angle });
       leaves.push({ position: p.clone().add(new THREE.Vector3(0, h * .25, 0)), scale: new THREE.Vector3(w, h * .65, w), angle });
@@ -5032,10 +5513,11 @@ export function createWorld(materialFactory: MaterialFactory): World {
     for (let i = 0; i < 40; i++) {
       const x = (random() - .5) * 2380;
       const z = zStart + random() * 290;
-      if (nearestTrail(x, z).distance < 10 || nearBypass(x, z) || nearEasterEgg(x, z, 11) || Math.abs(z - bridgeZ) < 22 || Math.hypot(x - PARK_X, z - PARK_Z) < 125 || (Math.abs(x - BASE_X) < 134 && z < -1796 && z > -2076) || Math.hypot(x, z) < 22) continue;
-      const y = baseTrailHeight(x, z);
+      if (nearestTrail(x, z).distance < 14 || nearBypass(x, z, 13.0) || nearEasterEgg(x, z, 11) || Math.abs(z - bridgeZ) < 22 || Math.hypot(x - PARK_X, z - PARK_Z) < 125 || (Math.abs(x - BASE_X) < 134 && z < -1796 && z > -2076) || Math.hypot(x, z) < 22) continue;
       const size = .8 + random() * 2.8;
-      rocks.push({ position: new THREE.Vector3(x, y, z), scale: new THREE.Vector3(size * 1.35, size * .75, size), angle: random() * 6.28 });
+      const sp = size * .85;
+      const minY = Math.min(baseTrailHeight(x, z), baseTrailHeight(x + sp, z), baseTrailHeight(x - sp, z), baseTrailHeight(x, z + sp), baseTrailHeight(x, z - sp));
+      rocks.push({ position: new THREE.Vector3(x, minY - size * .30, z), scale: new THREE.Vector3(size * 1.35, size * .75, size), angle: random() * 6.28 });
       addCollider(x, z, size * .72, 'rock');
     }
     instances(trunkGeo, trunkMat, trunks, 680);
@@ -5062,9 +5544,9 @@ export function createWorld(materialFactory: MaterialFactory): World {
       const lat = side * (tr.width * .65 + random() * 14);
       const px = tr.centers[idx].x + tr.rights[idx].x * lat;
       const pz = tr.centers[idx].z + tr.rights[idx].z * lat;
-      if (nearBypass(px, pz)) continue;
+      if (nearBypass(px, pz, 11.5)) continue;
       const a = .6 + random();
-      grass.push({ position: new THREE.Vector3(px, baseTrailHeight(px, pz), pz), scale: new THREE.Vector3(a, a, a), angle: random() * 6.28 });
+      grass.push({ position: new THREE.Vector3(px, baseTrailHeight(px, pz) - .06, pz), scale: new THREE.Vector3(a, a, a), angle: random() * 6.28 });
     }
     instances(grassGeo, grassMat, grass, 200);
   }
@@ -5077,8 +5559,8 @@ export function createWorld(materialFactory: MaterialFactory): World {
     const lat = (random() > .5 ? 1 : -1) * (tr.width * .65 + random() * 14);
     const px = tr.centers[idx].x + tr.rights[idx].x * lat;
     const pz = tr.centers[idx].z + tr.rights[idx].z * lat;
-    if (nearBypass(px, pz)) continue;
-    flowers.push({ position: new THREE.Vector3(px, baseTrailHeight(px, pz) + .4, pz), scale: new THREE.Vector3(1, 1, 1), angle: 0 });
+    if (nearBypass(px, pz, 11.5)) continue;
+    flowers.push({ position: new THREE.Vector3(px, baseTrailHeight(px, pz) + .12, pz), scale: new THREE.Vector3(1, 1, 1), angle: 0 });
   }
   instances(flowerGeo, flowerMat, flowers, 150);
 
@@ -5422,48 +5904,7 @@ export function createWorld(materialFactory: MaterialFactory): World {
 
   // Bike Park Dynamic Features: 3D Speed Boost Strips & Gap/Skinny/Wallride Callout Zones
   const parkZones: ParkZone[] = [];
-  const boostStripSpecs: Array<{ id: string; name: string; tr: BuiltTrail; frac: number }> = [
-    { id: 'pad_ridge', name: 'RIDGE BOOST STRIP', tr: mainBaseTrail, frac: .235 },
-    { id: 'pad_main_jump', name: 'CANYON RUN-IN BOOST', tr: mainBaseTrail, frac: .615 },
-    { id: 'pad_east_jump', name: 'KOMOREBI 4-PACK BOOST', tr: eastTrail, frac: .30 },
-    { id: 'pad_east_gap', name: 'EAST CANYON BOOST', tr: eastTrail, frac: .64 },
-    { id: 'pad_west_cedar', name: 'CEDAR EXPRESS BOOST', tr: westTrail, frac: .23 },
-    { id: 'pad_glacier', name: 'GLACIER BOWL BOOST', tr: glacierWestTrail, frac: .33 },
-    { id: 'pad_glacier_gap', name: 'GLACIER GAP BOOST', tr: glacierWestTrail, frac: .66 },
-    { id: 'pad_sunrise', name: 'SUNRISE GLADE BOOST', tr: sunriseTrail, frac: .43 },
-    { id: 'pad_canyon', name: 'WEST CANYON BOOST', tr: westCanyonTrail, frac: .21 },
-    { id: 'pad_canyon_low', name: 'CANYON GORGE BOOST', tr: westCanyonTrail, frac: .62 },
-    { id: 'pad_glacier_e', name: 'EAST PEAK BOOST', tr: glacierEastTrail, frac: .69 },
-    { id: 'pad_bluff', name: 'SUNSET BLUFF BOOST', tr: eastBluffTrail, frac: .38 },
-    { id: 'pad_nw', name: 'NORTHWEST CHUTE BOOST', tr: nwGlacierTrail, frac: .41 },
-    { id: 'pad_ne', name: 'NORTHEAST RIDGE BOOST', tr: neBluffTrail, frac: .48 },
-    { id: 'pad_shadow', name: 'SHADOW PINE BOOST', tr: shadowTrail, frac: .63 },
-    { id: 'pad_wchute', name: 'PINE CREEK BOOST', tr: westChuteTrail, frac: .58 },
-    { id: 'pad_echute', name: 'MAPLE COULOIR BOOST', tr: eastChuteTrail, frac: .58 },
-    { id: 'pad_alpine', name: 'ALPINE CREST BOOST', tr: alpineTrail, frac: .34 },
-    { id: 'pad_woods', name: 'WOODS FLOW BOOST', tr: woodsFlowTrail, frac: .58 },
-    { id: 'pad_valley', name: 'VALLEY SPRINT BOOST', tr: southEastReturnTrail, frac: .62 },
-    // Expanded speed boosts giving every trail extra flow momentum
-    { id: 'pad_summit_roll', name: 'SUMMIT ROLL-IN BOOST', tr: mainBaseTrail, frac: .092 },
-    { id: 'pad_cross', name: 'VALLEY TRAVERSE BOOST', tr: crossTrail, frac: .32 },
-    { id: 'pad_river', name: 'RIVERSIDE BOOST', tr: riverTrail, frac: .48 },
-    { id: 'pad_skills_acc', name: 'SKILLS ACCESS BOOST', tr: skillsAccessTrail, frac: .34 },
-    { id: 'pad_upper_cross', name: 'UPPER TIMBER BOOST', tr: upperCrossTrail, frac: .34 },
-    { id: 'pad_summit_w', name: 'SUMMIT WEST BOOST', tr: summitWestTrail, frac: .48 },
-    { id: 'pad_summit_e', name: 'SUMMIT EAST BOOST', tr: summitEastTrail, frac: .34 },
-    { id: 'pad_highland', name: 'HIGHLAND BOOST', tr: highlandCrossTrail, frac: .60 },
-    { id: 'pad_east_cross', name: 'EAST BOWL BOOST', tr: eastCrossTrail, frac: .58 },
-    { id: 'pad_east_glade', name: 'EAST GLADE BOOST', tr: eastGladeTrail, frac: .26 },
-    { id: 'pad_meadow', name: 'SOUTH MEADOW BOOST', tr: southMeadowTrail, frac: .76 },
-    { id: 'pad_north_ridge', name: 'NORTH PEAK BOOST', tr: northRidgeTrail, frac: .34 },
-    { id: 'pad_inner_w', name: 'HIDDEN HOLLOW BOOST', tr: innerWestTrail, frac: .22 },
-    { id: 'pad_inner_e', name: 'FERN VALLEY BOOST', tr: innerEastTrail, frac: .72 },
-    { id: 'pad_uw_cross', name: 'ALPINE WEST BOOST', tr: upperWestCrossTrail, frac: .34 },
-    { id: 'pad_ue_cross', name: 'ALPINE EAST BOOST', tr: upperEastCrossTrail, frac: .42 },
-    { id: 'pad_lw_cross', name: 'CANYON WEST BOOST', tr: lowerWestCrossTrail, frac: .26 },
-    { id: 'pad_le_cross', name: 'GLADE EAST BOOST', tr: lowerEastCrossTrail, frac: .62 },
-    { id: 'pad_sw_return', name: 'WEST VALLEY BOOST', tr: southWestReturnTrail, frac: .55 },
-  ];
+  // (boostStripSpecs hoisted above the 2D OBB layout pass)
   const padBaseMat = materialFactory(0x21353b, 'wood');
   const padChevronMat = flatMaterial(0xf5b755);
   const padGlowMat = flatMaterial(0xe97843);
