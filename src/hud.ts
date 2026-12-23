@@ -135,6 +135,7 @@ export class HUD {
   private clearAnalyticsArmed = false;
   private analyticsAuthError = '';
   private analyticsAuthErrorCode = '';
+  private analyticsSigningIn = false;
   private analyticsLoading = false;
   private analyticsMaintenanceMode = false;
   private analyticsSampleLimit = 250;
@@ -1214,6 +1215,14 @@ export class HUD {
     this.analyticsAuthErrorCode = code;
   }
 
+  setAnalyticsSigningIn(signingIn: boolean) {
+    this.analyticsSigningIn = signingIn;
+  }
+
+  isAnalyticsSigningIn(): boolean {
+    return this.analyticsSigningIn;
+  }
+
   refreshLeaderboardBadges() {
     this.el('top-lb-best').textContent = String(this.topScoreCache);
     this.el('title-lb-sub').textContent = this.topScoreCache > 0
@@ -1440,6 +1449,8 @@ export class HUD {
     const body = this.el('analytics-body');
     const host = typeof window !== 'undefined' ? window.location.hostname : '';
     const isUnauthorizedDomain = this.analyticsAuthErrorCode === 'auth/unauthorized-domain';
+    const isPopupClosed = this.analyticsAuthErrorCode === 'auth/popup-closed-by-user' || this.analyticsAuthErrorCode === 'auth/popup-blocked';
+    const appHref = typeof window !== 'undefined' ? window.location.href : '';
     const settingsUrl = getFirebaseAuthSettingsUrl();
     const authErrorHtml = this.analyticsAuthError ? `
       <div class="auth-error">
@@ -1448,6 +1459,11 @@ export class HUD {
           <div class="auth-error-actions">
             ${host ? `<button type="button" class="garage-sub-btn accent" data-action="copy-auth-domain" data-payload="${escapeHtml(host)}">COPY ${escapeHtml(host.toUpperCase())}</button>` : ''}
             <a class="garage-sub-btn" href="${escapeHtml(settingsUrl)}" target="_blank" rel="noopener noreferrer">OPEN FIREBASE AUTH DOMAINS ${ICON_NE}</a>
+          </div>
+        ` : ''}
+        ${isPopupClosed && appHref ? `
+          <div class="auth-error-actions">
+            <a class="garage-sub-btn accent" href="${escapeHtml(appHref)}" target="_blank" rel="noopener noreferrer">OPEN APP IN NEW TAB ${ICON_NE}</a>
           </div>
         ` : ''}
       </div>
@@ -1461,7 +1477,7 @@ export class HUD {
             Access to the global ride analytics engine and maintenance mode switch is strictly locked to the project owner Google account.
           </p>
           ${authErrorHtml}
-          <button type="button" class="ride-btn" data-action="analytics-google-signin">SIGN IN WITH GOOGLE (OWNER) <span class="btn-ico">${ICON_NE}</span></button>
+          <button type="button" class="ride-btn" data-action="analytics-google-signin" ${this.analyticsSigningIn ? 'disabled' : ''}>${this.analyticsSigningIn ? 'WAITING FOR GOOGLE SIGN-IN…' : `SIGN IN WITH GOOGLE (OWNER) <span class="btn-ico">${ICON_NE}</span>`}</button>
           <small class="auth-footnote">All visitor sessions and runs automatically log write-only telemetry across every device; only your verified Google account can read telemetry or toggle maintenance mode.</small>
         </div>
       `;

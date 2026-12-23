@@ -1093,14 +1093,19 @@ function action(a: string, payload?: string) {
     return;
   }
   if (a === 'analytics-google-signin') {
+    if (hud.isAnalyticsSigningIn?.()) return;
     hud.setAnalyticsAuthError('');
+    hud.setAnalyticsSigningIn(true);
+    hud.renderAnalytics(analytics, analytics.getCachedAggregate());
     void analytics.signInOwner()
       .then(() => {
+        hud.setAnalyticsSigningIn(false);
         hud.setOwnerSignedIn(true);
         hud.notify('<small>ANALYTICS ENGINE</small>OWNER VERIFIED');
         startAnalyticsSubscription();
       })
       .catch(err => {
+        hud.setAnalyticsSigningIn(false);
         const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
         const code = err instanceof OwnerAuthError ? err.code : '';
         hud.setAnalyticsAuthError(msg, code);

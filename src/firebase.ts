@@ -123,45 +123,72 @@ export class OwnerAuthError extends Error {
   }
 }
 
-export async function signInOwnerWithGoogle(): Promise<User> {
+let signInInFlight: Promise<User> | null = null;
+
+function isEmbeddedFrame(): boolean {
+  if (typeof window === 'undefined') return false;
   try {
-    const cred = await signInWithPopup(auth, googleProvider);
-    if (!(await isAuthorizedOwnerUser(cred.user))) {
-      await signOut(auth);
-      throw new OwnerAuthError(
-        'auth/owner-mismatch',
-        'Access denied: only the authorized project owner Google account can sign in.',
-      );
-    }
-    return cred.user;
-  } catch (err) {
-    if (err instanceof OwnerAuthError) throw err;
-    const code = typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code ?? '')
-      : '';
-    const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-    if (code === 'auth/unauthorized-domain') {
-      throw new OwnerAuthError(
-        code,
-        `Domain "${hostname || 'this host'}" is not yet authorized in Firebase Authentication. Add "${hostname || 'this host'}" under Authentication -> Settings -> Authorized domains in your Firebase Console, then try signing in again.`,
-        hostname,
-      );
-    }
-    if (code === 'auth/popup-blocked') {
-      throw new OwnerAuthError(
-        code,
-        'Sign-in popup was blocked by your browser. Allow popups for this site in Safari/browser settings and tap Sign In again.',
-        hostname,
-      );
-    }
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new OwnerAuthError(code, 'Google Sign-In was cancelled before completion.', hostname);
-    }
-    if (code === 'auth/network-request-failed') {
-      throw new OwnerAuthError(code, 'Network error while contacting Google Sign-In. Check your connection and retry.', hostname);
-    }
-    throw new OwnerAuthError(code || 'auth/unknown', err instanceof Error ? err.message : 'Google Sign-In failed.', hostname);
+    return window.self !== window.top;
+  } catch {
+    return true;
   }
+}
+
+export async function signInOwnerWithGoogle(): Promise<User> {
+  if (signInInFlight) return signInInFlight;
+  signInInFlight = (async () => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!(await isAuthorizedOwnerUser(cred.user))) {
+        await signOut(auth);
+        throw new OwnerAuthError(
+          'auth/owner-mismatch',
+          'Access denied: only the authorized project owner Google account can sign in.',
+        );
+      }
+      return cred.user;
+    } catch (err) {
+      if (err instanceof OwnerAuthError) throw err;
+      const code = typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+      const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        throw new OwnerAuthError(
+          code,
+          `Domain "${hostname || 'this host'}" is not yet authorized in Firebase Authentication. Add "${hostname || 'this host'}" under Authentication -> Settings -> Authorized domains in your Firebase Console, then try signing in again.`,
+          hostname,
+        );
+      }
+      if (code === 'auth/popup-blocked') {
+        throw new OwnerAuthError(
+          code,
+          'Sign-in popup was blocked by your browser. Allow popups for this site in Safari/Chrome settings and tap Sign In again.',
+          hostname,
+        );
+      }
+      if (code === 'auth/cancelled-popup-request') {
+        throw new OwnerAuthError(
+          code,
+          'Another sign-in popup was already open and got replaced. Close any extra sign-in window, wait a moment, and tap Sign In once.',
+          hostname,
+        );
+      }
+      if (code === 'auth/popup-closed-by-user') {
+        const hint = isEmbeddedFrame()
+          ? 'Google Sign-In popup closed before finishing. Mobile browsers and embedded preview frames often block sign-in popups from communicating back—open the app directly in its own tab and sign in there.'
+          : 'Google Sign-In popup closed before finishing. Make sure third-party cookies/popups are allowed for this site, then tap Sign In once and finish selecting your account.';
+        throw new OwnerAuthError(code, hint, hostname);
+      }
+      if (code === 'auth/network-request-failed') {
+        throw new OwnerAuthError(code, 'Network error while contacting Google Sign-In. Check your connection and retry.', hostname);
+      }
+      throw new OwnerAuthError(code || 'auth/unknown', err instanceof Error ? err.message : 'Google Sign-In failed.', hostname);
+    } finally {
+      signInInFlight = null;
+    }
+  })();
+  return signInInFlight;
 }
 
 export async function signOutOwner(): Promise<void> {
