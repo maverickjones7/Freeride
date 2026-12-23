@@ -80,7 +80,7 @@ const fragment = /* glsl */`
     float l = dot(n,light) * 0.5 + 0.5;
     // One hard comparison retains cel-shaped cast shadows instead of PCF blur.
     vec4 shadowP=uShadowMatrix*vec4(vWorld,1.0);vec3 sc=shadowP.xyz/shadowP.w;
-    if(uShadowEnabled>0.5 && all(greaterThan(sc,vec3(0.0))) && all(lessThan(sc,vec3(1.0)))){float stored=texture(uShadowMap,sc.xy).r;float shade=step(stored+0.002,sc.z);l=mix(l,min(l,0.44),shade);}
+    if(uShadowEnabled>0.5 && all(greaterThan(sc,vec3(0.0))) && all(lessThan(sc,vec3(1.0)))){float stored=texture(uShadowMap,sc.xy).r;float bias=mix(0.006,0.0034,max(0.0,dot(n,light)));float shade=step(stored+bias,sc.z);l=mix(l,min(l,0.44),shade);}
     l*=uCloudShade;
     float band = step(uThresholds.x,l) + step(uThresholds.y,l) + step(uThresholds.z,l);
     vec3 ramp = texture(uRamp, vec2((band+0.5)/4.0,0.5)).rgb;

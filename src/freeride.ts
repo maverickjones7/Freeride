@@ -442,7 +442,10 @@ export class FreerideSession {
       const lat = Math.abs(relX * rightX + relZ * rightZ);
       const inside = Math.abs(along) <= z.halfL && lat <= z.halfW;
 
-      if (z.kind === 'gap' || z.kind === 'sharkfin' || z.kind === 'drop' || z.kind === 'whaletail') {
+      if (
+        z.kind === 'gap' || z.kind === 'sharkfin' || z.kind === 'drop' || z.kind === 'whaletail'
+        || z.kind === 'stepup' || z.kind === 'stepdown'
+      ) {
         if (inside && this.player.airborne && this.player.y > 0.45) {
           this.activeGapZoneId = z.id;
         }
@@ -467,10 +470,26 @@ export class FreerideSession {
           const totalPts = z.points + extra;
           this.player.score += totalPts;
           parkCallouts.push({ kind: 'speedpad', name: z.name, points: totalPts });
-        } else if ((z.kind === 'skinny' || z.kind === 'skybridge') && !this.player.airborne && this.player.surface === 'wood' && speedAbs > 3.5) {
+        } else if ((z.kind === 'skinny' || z.kind === 'skybridge' || z.kind === 'aframe') && !this.player.airborne && this.player.surface === 'wood' && speedAbs > 3.5) {
           this.zoneCooldowns.set(z.id, 6.5);
           this.parkClearsCount += 1;
-          const label = z.kind === 'skybridge' ? 'SKY-BRIDGE' : 'SKINNY';
+          const label = z.kind === 'skybridge' ? 'SKY-BRIDGE' : z.kind === 'aframe' ? 'A-FRAME' : 'SKINNY';
+          const extra = this.pushCombo(label, z.points, 'CLEAN');
+          const totalPts = z.points + extra;
+          this.player.score += totalPts;
+          parkCallouts.push({ kind: z.kind, name: z.name, points: totalPts });
+        } else if ((z.kind === 'rockgarden' || z.kind === 'rockslab') && speedAbs > 4.5 && (this.player.surface === 'rock' || this.player.airborne)) {
+          this.zoneCooldowns.set(z.id, 6.5);
+          this.parkClearsCount += 1;
+          const label = z.kind === 'rockslab' ? 'ROCK SLAB' : 'ROCK GARDEN';
+          const extra = this.pushCombo(label, z.points, 'CLEAN');
+          const totalPts = z.points + extra;
+          this.player.score += totalPts;
+          parkCallouts.push({ kind: z.kind, name: z.name, points: totalPts });
+        } else if ((z.kind === 'chute' || z.kind === 'offcamber') && !this.player.airborne && speedAbs > 5.0) {
+          this.zoneCooldowns.set(z.id, 6.5);
+          this.parkClearsCount += 1;
+          const label = z.kind === 'chute' ? 'DIRT CHUTE' : 'OFF-CAMBER';
           const extra = this.pushCombo(label, z.points, 'CLEAN');
           const totalPts = z.points + extra;
           this.player.score += totalPts;

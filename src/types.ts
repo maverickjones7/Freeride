@@ -33,7 +33,9 @@ export interface Landmark {
   yaw: number;
 }
 
-export type ParkZoneKind = 'speedpad' | 'gap' | 'skinny' | 'wallride' | 'sharkfin' | 'drop' | 'skybridge' | 'whaletail';
+export type ParkZoneKind =
+  | 'speedpad' | 'gap' | 'skinny' | 'wallride' | 'sharkfin' | 'drop' | 'skybridge' | 'whaletail'
+  | 'stepup' | 'stepdown' | 'rockgarden' | 'rockslab' | 'chute' | 'offcamber' | 'aframe';
 
 export interface ParkZone {
   id: string;

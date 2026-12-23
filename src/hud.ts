@@ -192,7 +192,7 @@ export class HUD {
 
     this.root.innerHTML = `
       <div class="frame-top" id="frame-top">
-        <a class="wordmark" href="#" aria-label="Sunbreak home">SUNBREAK<span>MT. KOMOREBI FREERIDE</span></a>
+        <a class="wordmark" href="#" aria-label="Freeride home">FREERIDE</a>
         <div class="edition" id="top-compass">MT. KOMOREBI <i>${ICON_NE}</i><span>35° 21′ N · 138° 43′ E</span></div>
         <div class="top-actions">
           <button class="sound-btn hidden" data-action="pause" id="top-map-btn" title="Open Mountain Map &amp; Garage (Esc)">MAP <b id="top-map-state">PAUSE</b><kbd>ESC</kbd></button>
@@ -674,7 +674,7 @@ export class HUD {
       <input type="file" id="bike-file-input" accept=".glb,.gltf,.obj,.fbx" class="hidden" />
 
       <div id="loading" class="loading">
-        <span class="wordmark">SUNBREAK</span>
+        <span class="wordmark">FREERIDE</span>
         <p>CARVING MT. KOMOREBI…</p>
         <div></div>
       </div>
@@ -1406,7 +1406,7 @@ export class HUD {
     const signedInEmail = analytics.getSignedInEmail();
     lockEl.innerHTML = `
       <div class="maintenance-lock-card">
-        <div class="maint-brand">SUNBREAK<span>MT. KOMOREBI FREERIDE</span></div>
+        <div class="maint-brand">FREERIDE</div>
         ${this.renderMaintenanceGearsSvg()}
         <div class="auth-badge">MAINTENANCE MODE ACTIVE</div>
         <h2 id="maint-lock-title" class="maint-title">${escapeHtml(analytics.getMaintenanceMessage())}</h2>

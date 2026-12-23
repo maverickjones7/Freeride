@@ -211,13 +211,13 @@ export function updatePhysics(
   if (boosting) state.boost = Math.max(0, state.boost - dt * .16);
   else state.boost = Math.min(1, state.boost + dt * .028);
 
-  // Local slope under current heading
-  const hF0 = world.height(x0 + fwdX0 * .69, z0 + fwdZ0 * .69);
-  const hR0 = world.height(x0 - fwdX0 * .69, z0 - fwdZ0 * .69);
-  const slope0 = clamp((hF0 - hR0) / 1.38, -.95, .95);
+  // Local slope under current heading (3-point smoothed span prevents micro-crease speed snaps)
+  const hF0 = world.height(x0 + fwdX0 * 1.15, z0 + fwdZ0 * 1.15);
+  const hR0 = world.height(x0 - fwdX0 * 1.15, z0 - fwdZ0 * 1.15);
+  const slope0 = clamp((hF0 - hR0) / 2.30, -.78, .78);
 
   // Longitudinal speed integration (supports climbing hills, downhill bombing, and reverse push-back)
-  const downhillPull = -slope0 * 17.2 * tuning.speedMul;
+  const downhillPull = -slope0 * 16.5 * tuning.speedMul;
   const pedalTorque = (input.pedal ? (state.speed < 8 ? 10.5 : 6.8) : (state.speed > 0.5 ? .4 : 0)) * tuning.pedalMul;
   let acceleration = downhillPull + pedalTorque + (boosting ? 13 : 0) - rolling - state.speed * Math.abs(state.speed) * .0046;
 
@@ -298,11 +298,13 @@ export function updatePhysics(
   if (nz < world.bounds.minZ + pad) { nz = world.bounds.minZ + pad; state.speed *= .92; m.airVz = Math.max(0, m.airVz); }
   if (nz > world.bounds.maxZ - pad) { nz = world.bounds.maxZ - pad; state.speed *= .92; m.airVz = Math.min(0, m.airVz); }
 
-  // World-space tree trunk & boulder collision detection
-  if (state.y < 1.8 && m.cooldown === 0) {
-    const nearby = world.queryColliders(nx, nz, 2.6, colliderScratch);
+  // World-space tree trunk, boulder, wallride-back & structure collision detection (push-out always active)
+  {
+    const nearby = world.queryColliders(nx, nz, 2.8, colliderScratch);
     for (let i = 0; i < nearby.length; i++) {
       const c = nearby[i];
+      const maxHitY = c.kind === 'tree' ? 9.5 : Math.max(1.85, c.radius * 1.35);
+      if (state.y >= maxHitY) continue;
       const dx = nx - c.x;
       const dz = nz - c.z;
       const dist = Math.hypot(dx, dz);
@@ -313,23 +315,24 @@ export function updatePhysics(
         nx = c.x + pushX * minR;
         nz = c.z + pushZ * minR;
 
-        // Impact strength against obstacle normal
-        const approach = -(fwdX * pushX + fwdZ * pushZ) * absSpeed;
-        if (approach > 3) {
-          const force = Math.min(28, approach * .9);
-          state.speed *= approach > 16 ? .52 : .72;
-          m.frontVel += Math.min(11, force * .65);
-          state.frontCompression = Math.min(.95, state.frontCompression + force * .035);
-          m.cooldown = .42;
-          events.push({ type: 'collide', force });
-          if (approach > 27) {
-            state.crash = 1.35;
-            m.recoveryTime = 0;
-            m.crashDirection = steer || (pushX * fwdZ - pushZ * fwdX >= 0 ? 1 : -1);
-            events.push({ type: 'crash', force });
+        // Impact strength against obstacle normal (damage/bounce gated by cooldown; push-out never bypassed)
+        if (m.cooldown === 0) {
+          const approach = -(fwdX * pushX + fwdZ * pushZ) * absSpeed;
+          if (approach > 3) {
+            const force = Math.min(28, approach * .9);
+            state.speed *= approach > 16 ? .52 : .72;
+            m.frontVel += Math.min(11, force * .65);
+            state.frontCompression = Math.min(.95, state.frontCompression + force * .035);
+            m.cooldown = .42;
+            events.push({ type: 'collide', force });
+            if (approach > 27) {
+              state.crash = 1.35;
+              m.recoveryTime = 0;
+              m.crashDirection = steer || (pushX * fwdZ - pushZ * fwdX >= 0 ? 1 : -1);
+              events.push({ type: 'crash', force });
+            }
           }
         }
-        break;
       }
     }
   }

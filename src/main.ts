@@ -789,7 +789,7 @@ function action(a: string, payload?: string) {
       const dataUrl = renderer.domElement.toDataURL('image/png');
       const link = document.createElement('a');
       link.href = dataUrl;
-      link.download = `sunbreak-komorebi-${Date.now()}.png`;
+      link.download = `freeride-${Date.now()}.png`;
       document.body.append(link);
       link.click();
       link.remove();
@@ -1172,7 +1172,7 @@ function action(a: string, payload?: string) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `sunbreak-analytics-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `freeride-analytics-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -1524,10 +1524,20 @@ function tick(dt: number) {
     const kindLabel = callout.kind === 'sharkfin' ? 'SHARK-FIN'
       : callout.kind === 'skybridge' ? 'SKY-BRIDGE'
         : callout.kind === 'whaletail' ? 'WHALE-TAIL'
-          : callout.kind.toUpperCase();
+          : callout.kind === 'stepup' ? 'STEP-UP'
+            : callout.kind === 'stepdown' ? 'STEP-DOWN'
+              : callout.kind === 'rockgarden' ? 'ROCK GARDEN'
+                : callout.kind === 'rockslab' ? 'ROCK SLAB'
+                  : callout.kind === 'chute' ? 'DIRT CHUTE'
+                    : callout.kind === 'offcamber' ? 'OFF-CAMBER'
+                      : callout.kind === 'aframe' ? 'A-FRAME'
+                        : callout.kind.toUpperCase();
     hud.notify(`<small>${kindLabel} CLEAR · +${callout.points}</small>${callout.name}`);
     audio.bank();
-    if (callout.kind === 'gap' || callout.kind === 'sharkfin' || callout.kind === 'drop' || callout.kind === 'whaletail') {
+    if (
+      callout.kind === 'gap' || callout.kind === 'sharkfin' || callout.kind === 'drop'
+      || callout.kind === 'whaletail' || callout.kind === 'stepup' || callout.kind === 'stepdown'
+    ) {
       highlightRecorder.scheduleCapture('AIR', callout.name, 34);
     }
   }
@@ -1847,13 +1857,13 @@ function frame(now: number) {
     fps = perfFrames / perfClock;
     perf.fps = Math.round(fps);
     if (session?.phase === 'riding' && !photoMode && !replayMode) analytics.recordFpsSample(fps);
-    slowFrames = fps < 54 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
-    if (slowFrames >= 2 && pixelRatio > 1 && !session.player.airborne && session.player.crash === 0) {
-      pixelRatio = Math.max(1, pixelRatio - .15);
+    slowFrames = fps < 46 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+    if (slowFrames >= 3 && pixelRatio > 1 && !session.player.airborne && session.player.crash === 0) {
+      pixelRatio = Math.max(1, pixelRatio - .2);
       resize();
       slowFrames = 0;
-    } else if (fps > 59.5 && pixelRatio < Math.min(devicePixelRatio, 2)) {
-      pixelRatio = Math.min(devicePixelRatio, 2, pixelRatio + .05);
+    } else if (fps > 59 && slowFrames === 0 && pixelRatio < Math.min(devicePixelRatio, 2) - 0.04) {
+      pixelRatio = Math.min(devicePixelRatio, 2, pixelRatio + .1);
       resize();
     }
     perfClock = 0;
